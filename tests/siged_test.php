@@ -13,13 +13,18 @@ function curl_exec($ch) {
     $intentos++;
     if ($caso === 'red') return false;
     if ($caso === 'json_invalido') return '<html>Error</html>';
+    if ($caso === 'error_antes_encontrado' && $intentos === 1) {
+        return '{"errorMessage":"Unexpected error executing if-then-else expression","errorCode":"OSB-382520"}';
+    }
+    if ($caso === 'error_antes_encontrado' && $intentos === 2) return '{"expediente":{"iniciador":"Titular"}}';
     if ($caso === 'encontrado' && $intentos === 4) return '{"expediente":{"iniciador":"Titular"}}';
     return '{"expediente":null}';
 }
 function curl_getinfo($ch, $opcion) {
-    global $caso;
+    global $caso, $intentos;
     if ($caso === 'red') return 0;
     if ($caso === 'http_error') return 503;
+    if (in_array($caso, ['error_antes_encontrado', 'error_y_ausentes'], true) && $intentos === 1) return 500;
     if ($caso === 'no_encontrado_http') return 404;
     return 200;
 }
@@ -33,7 +38,8 @@ PHP;
 
 foreach ([
     'encontrado' => [200, 4], 'no_encontrado' => [404, 4], 'no_encontrado_http' => [404, 4],
-    'red' => [502, 1], 'http_error' => [502, 1], 'json_invalido' => [502, 1]
+    'red' => [502, 4], 'http_error' => [502, 4], 'json_invalido' => [502, 4],
+    'error_antes_encontrado' => [200, 2], 'error_y_ausentes' => [502, 4]
 ] as $caso => [$estado, $intentos]) {
     $codigo = '$caso = ' . var_export($caso, true) . ';' . $base
         . 'require ' . var_export($endpoint, true) . ';';
@@ -44,9 +50,10 @@ foreach ([
         throw new RuntimeException("Respuesta incorrecta para $caso: $salida");
     }
     $respuesta = json_decode(implode("\n", $lineas), true);
-    if ($caso === 'encontrado') {
-        if (($respuesta['expediente']['nroexpediente_usado'] ?? '') !== 'DM-000123-2024-EXP-MANIF') {
-            throw new RuntimeException('No se completó el expediente del cuarto intento.');
+    if ($estado === 200) {
+        $sufijo = $caso === 'error_antes_encontrado' ? 'EXP-CATEO' : 'EXP-MANIF';
+        if (($respuesta['expediente']['nroexpediente_usado'] ?? '') !== "DM-000123-2024-$sufijo") {
+            throw new RuntimeException("No se completó el expediente para $caso.");
         }
     } elseif (empty($respuesta['error'])) {
         throw new RuntimeException("No se informó el error en $caso");

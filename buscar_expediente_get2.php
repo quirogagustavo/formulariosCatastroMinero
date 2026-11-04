@@ -50,10 +50,7 @@ function consultar_expediente($sufijo) {
     }
     if ($estado < 200 || $estado >= 300 || !is_array($datos_respuesta) || isset($datos_respuesta['error'])) {
         error_log("Error consultando SIGED: HTTP $estado o respuesta inválida.");
-        http_response_code(502);
-        header('Content-Type: application/json');
-        echo json_encode(['error' => 'No se pudo consultar SIGED. Intente nuevamente.']);
-        exit;
+        return null;
     }
 
     return [
@@ -80,8 +77,13 @@ function expediente_existe_en_bd($db, $expte_siged) {
 }
 
 // Intentos con diferentes sufijos
+$consultaFallida = false;
 foreach (['EXP', 'EXP-CATEO', 'HIST', 'EXP-MANIF'] as $sufijo) {
     $res = consultar_expediente($sufijo);
+    if ($res === null) {
+        $consultaFallida = true;
+        continue;
+    }
     $data = $res['respuesta_json'];
 
     if (!empty($data['expediente'])) {
@@ -118,6 +120,13 @@ foreach (['EXP', 'EXP-CATEO', 'HIST', 'EXP-MANIF'] as $sufijo) {
             exit;
         }
     }
+}
+
+header('Content-Type: application/json');
+if ($consultaFallida) {
+    http_response_code(502);
+    echo json_encode(['error' => 'No se pudo consultar SIGED. Intente nuevamente.']);
+    exit;
 }
 
 // Si no se encontró en el servicio o en la base de datos

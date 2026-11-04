@@ -40,10 +40,7 @@ function consultar_expediente($sufijo) {
     }
     if ($estado < 200 || $estado >= 300 || !is_array($datos_respuesta) || isset($datos_respuesta['error'])) {
         error_log("Error consultando SIGED: HTTP $estado o respuesta inválida.");
-        http_response_code(502);
-        header('Content-Type: application/json');
-        echo json_encode(['error' => 'No se pudo consultar SIGED. Intente nuevamente.']);
-        exit;
+        return null;
     }
 
     return [
@@ -53,51 +50,29 @@ function consultar_expediente($sufijo) {
 }
 
 
-// Primer intento: EXP
-$res1 = consultar_expediente("EXP");
-$data1 = $res1["respuesta_json"];
+$consultaFallida = false;
+foreach (['EXP', 'EXP-CATEO', 'HIST', 'EXP-MANIF'] as $sufijo) {
+    $res = consultar_expediente($sufijo);
+    if ($res === null) {
+        $consultaFallida = true;
+        continue;
+    }
+    $data = $res['respuesta_json'];
+    if (!empty($data['expediente'])) {
+        $data['expediente']['nroexpediente_usado'] = $res['nroexpediente'];
+        header('Content-Type: application/json');
+        echo json_encode($data);
+        exit;
+    }
+}
 
-if (!empty($data1["expediente"])) {
-    $data1["expediente"]["nroexpediente_usado"] = $res1["nroexpediente"];
-    header('Content-Type: application/json');
-    echo json_encode($data1);
+header('Content-Type: application/json');
+if ($consultaFallida) {
+    http_response_code(502);
+    echo json_encode(['error' => 'No se pudo consultar SIGED. Intente nuevamente.']);
     exit;
 }
 
-// Segundo intento: EXP-CATEO
-$res2 = consultar_expediente("EXP-CATEO");
-$data2 = $res2["respuesta_json"];
-
-if (!empty($data2["expediente"])) {
-    $data2["expediente"]["nroexpediente_usado"] = $res2["nroexpediente"];
-    header('Content-Type: application/json');
-    echo json_encode($data2);
-    exit;
-}
-
-// Tercer intento: HIST
-$res3 = consultar_expediente("HIST");
-$data3 =$res3["respuesta_json"];
-
-if (!empty($data3["expediente"])) {
-    $data3["expediente"]["nroexpediente_usado"] = $res3["nroexpediente"];
-    header('Content-Type: application/json');
-    echo json_encode($data3);
-    exit;
-}
-
-// Cuarto intento intento: MANIF
-$res4 = consultar_expediente("EXP-MANIF");
-$data4 =$res4["respuesta_json"];
-
-if (!empty($data4["expediente"])) {
-    $data4["expediente"]["nroexpediente_usado"] = $res4["nroexpediente"];
-    header('Content-Type: application/json');
-    echo json_encode($data4);
-    exit;
-}
-
-// Si ninguno devolvió expediente válido
 http_response_code(404);
 echo json_encode(["error" => "Expediente no encontrado."]);
 ?>
