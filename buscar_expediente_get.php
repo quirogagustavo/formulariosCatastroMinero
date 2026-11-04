@@ -23,16 +23,31 @@ function consultar_expediente($sufijo) {
 
     $ch = curl_init($url);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 15);
     curl_setopt($ch, CURLOPT_POST, true);
     curl_setopt($ch, CURLOPT_POSTFIELDS, $jsonDatos);
     curl_setopt($ch, CURLOPT_HTTPHEADER, ["Content-Type: application/json"]);
     curl_setopt($ch, CURLOPT_USERPWD, "$usuario:$password");
 
     $respuesta = curl_exec($ch);
+    $estado = curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
 
+    $datos_respuesta = $respuesta === false ? null : json_decode($respuesta, true);
+    if ($estado === 404 && $respuesta !== false) {
+        return ["respuesta_json" => [], "nroexpediente" => $nroexpediente];
+    }
+    if ($estado < 200 || $estado >= 300 || !is_array($datos_respuesta) || isset($datos_respuesta['error'])) {
+        error_log("Error consultando SIGED: HTTP $estado o respuesta inválida.");
+        http_response_code(502);
+        header('Content-Type: application/json');
+        echo json_encode(['error' => 'No se pudo consultar SIGED. Intente nuevamente.']);
+        exit;
+    }
+
     return [
-        "respuesta_json" => json_decode($respuesta, true),
+        "respuesta_json" => $datos_respuesta,
         "nroexpediente" => $nroexpediente
     ];
 }

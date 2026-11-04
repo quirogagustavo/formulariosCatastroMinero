@@ -40,6 +40,7 @@ if (!isset($_SESSION['usuario'])) {
     <h4 class="mb-4 text-muted">FORMULARIO DE INGRESO A BASE DE DATOS GEOGRÁFICA</h4>
 
     <form method="post" action="guardar_formulario_denuncia_labor_legal.php" id="formulario" onsubmit="return prepararEnvio()">
+      <?php include 'campos_expediente_manual.php'; ?>
       <div class="row g-3">
         <div class="col-md-5">
           <label class="form-label">Expediente SIGED</label>
@@ -376,6 +377,7 @@ if (!isset($_SESSION['usuario'])) {
 </div>
 
   <script src="mapa.js?ver2"></script>
+  <script src="expediente.js"></script>
   <script src="expediente_tipo2.js"></script>
   <script src="solicitante.js"></script>
   <script>

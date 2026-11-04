@@ -19,7 +19,8 @@ if (!$db) {
 $reparticion = $_POST['reparticion'] ?? '';
 $num_exp = $_POST['num_exp'] ?? '';
 $ano = $_POST['ano'] ?? '';
-$exp_siged = $_POST['nroexpediente_usado'] ?? '';
+require_once 'datos_expediente.php';
+[$exp_siged, $observaciones_expediente] = datos_expediente($_POST, true);
 $denominacion = strtoupper($_POST['denominacion']) ?? '';
 $departamento = $_POST['departamento'] ?? '';
 $man_nexpte = $reparticion.$num_exp.$ano;
@@ -111,7 +112,7 @@ if ($result) {
 
         $fecha = $_POST['fecha'] ?? date('Y-m-d');
         $estado = 'Aceptado';
-        $observaciones = '';
+        $observaciones = $observaciones_expediente;
         $query = "INSERT INTO registro_grafico.tbl_operacion_expediente (expediente, fecha, estado, observaciones, formulario) VALUES ($1, $2, $3, $4, $5)";
         $result = pg_query_params($db, $query, [$exp_siged, $fecha, $estado, $observaciones, $formulario]);
 
@@ -126,4 +127,3 @@ if ($result) {
 }
     
 ?>
-

@@ -18,7 +18,8 @@ if (!$db) die("Error de conexión a la base de datos.");
 $reparticion = $_POST['reparticion'] ?? '';
 $num_exp = $_POST['num_exp'] ?? '';
 $ano = $_POST['ano'] ?? '';
-$exp_siged = $_POST['nroexpediente_usado'] ?? '';
+require_once 'datos_expediente.php';
+[$exp_siged, $observaciones_expediente] = datos_expediente($_POST);
 
 $fecha_alta = $_POST['fecha_alta'] ?? '';
 $derechos = $_POST['derechos'] ?? '';
@@ -117,7 +118,7 @@ foreach ($poligonos as $j => $f) {
 // Insertar en la tabla operacion_expediente
         $fecha = $_POST['fecha'] ?? date('Y-m-d');
         $estado = 'Aceptado';
-        $observaciones = '';
+        $observaciones = $observaciones_expediente;
         $query = "INSERT INTO registro_grafico.tbl_operacion_expediente (expediente, fecha, estado, observaciones, formulario) VALUES ($1, $2, $3, $4, $5)";
         $result = pg_query_params($db, $query, [$exp_siged, $fecha, $estado, $observaciones, $formulario]);
 

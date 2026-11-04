@@ -202,6 +202,7 @@ if ($busqueda_expte !== '') {
             t.geom
         FROM registro_grafico.gra_cm_mensura_pertenencias_pga07 t
         WHERE t.expte_siged LIKE $1
+          AND t.fecha_baja IS NULL
         ORDER BY t.mens_id ASC, t.id_pert ASC
     ";
 

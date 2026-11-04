@@ -9,7 +9,8 @@ include 'conectar_bd.php';
 if (!$db) die("Error de conexión a la base de datos.");
 
 
-$exp_siged    = $_POST['nroexpediente_usado'] ?? '';
+require_once 'datos_expediente.php';
+[$exp_siged, $observaciones_expediente] = datos_expediente($_POST, true);
 if (!$exp_siged) die("Falta el expediente SIGED.");
 
 $fecha_alta   = $_POST['fecha_alta'] ?? date('Y-m-d');
@@ -162,7 +163,7 @@ foreach($multipoligonos as $pert){
     // Insertar en la tabla operacion_expediente
         $fecha = $_POST['fecha'] ?? date('Y-m-d');
         $estado = 'Aceptado';
-        $observaciones = '';
+        $observaciones = $observaciones_expediente;
         $query = "INSERT INTO registro_grafico.tbl_operacion_expediente (expediente, fecha, estado, observaciones, formulario) VALUES ($1, $2, $3, $4, $5)";
         $result = pg_query_params($db, $query, [$exp_siged, $fecha, $estado, $observaciones, $formulario]);
         

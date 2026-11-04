@@ -56,6 +56,7 @@ if (!isset($_SESSION['usuario'])) {
     <h4 class="mb-4 text-muted">FORMULARIO DE INGRESO A BASE DE DATOS GEOGRÁFICA</h4>
 
     <form method="post" action="guardar_formulario_solicitud_permiso_exploracion.php" id="formulario" onsubmit="return prepararEnvio()">
+       <?php include 'campos_expediente_manual.php'; ?>
        <div class="row g-3">
         <div class="col-md-5">
           <label class="form-label">Expediente SIGED</label>
@@ -912,4 +913,3 @@ function verificarTodos() {
 <script src="transformador_coordenadas.js"></script>
 </body>
 </html>
-
