@@ -10,6 +10,7 @@ header("Expires: 0");
 
 
 include 'conectar_bd.php';
+require_once 'coordenadas_canteras.php';
 
 $busqueda_id = $_GET['id'] ?? '';
 $busqueda_expte = $_GET['expte'] ?? '';
@@ -159,7 +160,7 @@ echo "</table><br>";
         
         if ($points_result) {
             while ($p = pg_fetch_assoc($points_result)) {
-            $points[] = $p;  // guardamos todos los puntos
+            $points[] = coordenadas_cantera_para_reporte($p);
         }
         $total = count($points);
         for ($i = 0; $i < $total - 1; $i++) {  // recorremos excluyendo el último

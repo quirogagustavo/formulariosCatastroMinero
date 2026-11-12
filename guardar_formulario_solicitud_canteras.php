@@ -64,8 +64,8 @@ if (empty($exp_siged) || !is_array($puntos) || count($puntos) < 3) {
 
 
 $coords = array_map(function($p) {
-
-    return "{$p['x']} {$p['y']}";
+    // El formulario envía x = NORTE, y = ESTE; PostGIS requiere ESTE, NORTE.
+    return "{$p['y']} {$p['x']}";
 }, $puntos);
 
 

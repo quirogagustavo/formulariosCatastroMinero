@@ -5,6 +5,7 @@ ini_set('display_startup_errors', 1);
 error_reporting(E_ALL);*/
 
 include 'conectar_bd.php';
+require_once 'coordenadas_canteras.php';
 
 if (!$conn) {
     die("Error de conexión a la base de datos.");
@@ -252,7 +253,7 @@ $points = [];
 
 if ($points_result) {
   while ($p = pg_fetch_assoc($points_result)) {
-    $points[] = $p;  
+    $points[] = coordenadas_cantera_para_reporte($p);
   }
 
   $total = count($points);
