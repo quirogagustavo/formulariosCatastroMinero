@@ -20,6 +20,7 @@ if (!isset($_SESSION['usuario'])) {
   <script src="https://unpkg.com/proj4leaflet"></script>
   <script src="https://unpkg.com/leaflet-providers"></script>
   <script src="https://unpkg.com/@turf/turf@6/turf.min.js"></script>
+  <script src="https://unpkg.com/shpjs@4.0.4/dist/shp.min.js"></script>
   
   <!-- Funciones de transformación POSGAR -->
   <script src="posgar_transform.js?v=5.0"></script>
@@ -408,17 +409,19 @@ if (!isset($_SESSION['usuario'])) {
     <div class="card-body">
       
       <!-- Opción 1: Importar desde CSV -->
-      <h6 class="text-primary"><i class="bi bi-file-earmark-arrow-up"></i> Opción A: Importar desde archivo CSV</h6>
+      <h6 class="text-primary"><i class="bi bi-file-earmark-arrow-up"></i> Opción A: Importar desde archivo (CSV, JSON/GeoJSON o Shapefile)</h6>
       <div class="col-md-8 mb-3">
         <div class="input-group">
-          <input type="file" id="csvFile" accept=".csv" class="form-control">
+          <input type="file" id="csvFile" accept=".csv,.json,.geojson,.zip,.shp,.dbf,.prj" multiple class="form-control">
           <button type="button" class="btn btn-primary" onclick="importarDesdeCSV()">
             <i class="bi bi-upload"></i> Importar Pertenencias
           </button>
         </div>
         <small class="form-text text-muted">
           Formato: <code>id_solicitud;id_pertenencia;id_vertice;este;norte</code><br>
-          Ejemplo: <code>1;P1;1;2457558,74;6557062,97</code>
+          Ejemplo: <code>1;P1;1;2457558,74;6557062,97</code><br>
+          JSON/GeoJSON: polígonos, multipolígonos o puntos (vértices agrupados por pertenencia). Shapefile: <code>.zip</code> con .shp/.dbf/.prj, o seleccione juntos los archivos .shp, .dbf y .prj.<br>
+          Coordenadas en el sistema seleccionado arriba, o geográficas (lat/lon WGS84) que se convierten automáticamente.
         </small>
       </div>
 
@@ -1325,11 +1328,248 @@ function actualizarLista(){
   });
 }
 
-// Importar CSV Pertinencias
+// Importar Pertenencias: despacha según tipo de archivo (CSV, JSON/GeoJSON, Shapefile)
 function importarDesdeCSV(){
-  const input = document.getElementById("csvFile");
-  const file = input.files[0];
-  if(!file){ alert("Seleccione un archivo CSV"); return; }
+  const files = Array.from(document.getElementById("csvFile").files || []);
+  if(files.length === 0){ alert("Seleccione un archivo CSV, JSON/GeoJSON o Shapefile"); return; }
+
+  const ext = f => f.name.split('.').pop().toLowerCase();
+  const buscar = e => files.find(f => ext(f) === e);
+
+  if (buscar('zip') || buscar('shp')) { importarPertenenciasShapefile(files, buscar); return; }
+  if (buscar('json') || buscar('geojson')) { importarPertenenciasJSON(buscar('json') || buscar('geojson')); return; }
+  if (buscar('csv')) { importarPertenenciasCSV(buscar('csv')); return; }
+  alert("Formato no soportado. Use .csv, .json, .geojson, .zip (shapefile) o .shp/.dbf/.prj");
+}
+
+// Aplica las pertenencias importadas (cualquier formato) al formulario y al mapa
+function aplicarPertenenciasImportadas(lista){
+  multipoligonos = lista;
+  document.getElementById("multipoligonos").value = JSON.stringify(multipoligonos);
+  construirPerimetroDesdePertenencias();
+  dibujarMultipoligonos();
+  actualizarPanelVerificacion();
+}
+
+// Proyección destino según el sistema elegido en el formulario
+function proyeccionDestinoImport(){
+  const sel = document.getElementById('sistema-coordenadas');
+  return (sel && sel.value === 'posgar94') ? 'EPSG:22182' : 'EPSG:5344';
+}
+
+/**
+ * Convierte un par [a,b] de GeoJSON a {x: NORTE, y: ESTE}.
+ * - Si parece geográfico (lon/lat), proyecta al sistema seleccionado.
+ * - Si es proyectado, acepta [ESTE, NORTE] o [NORTE, ESTE] (detecta por rango).
+ * Devuelve null si queda fuera de rango POSGAR Faja 2 San Juan.
+ */
+function coordAVertice(c){
+  let a = Number(c[0]), b = Number(c[1]);
+  if (isNaN(a) || isNaN(b)) return null;
+  let este, norte;
+  if (Math.abs(a) <= 180 && Math.abs(b) <= 90) {
+    [este, norte] = proj4('WGS84', proyeccionDestinoImport(), [a, b]);
+  } else if (a >= 2000000 && a < 3000000 && b >= 6000000 && b < 7000000) {
+    este = a; norte = b;
+  } else if (b >= 2000000 && b < 3000000 && a >= 6000000 && a < 7000000) {
+    este = b; norte = a;
+  } else {
+    return null;
+  }
+  if (este < 2000000 || este >= 3000000 || norte < 6000000 || norte >= 7000000) return null;
+  return { x: Math.round(norte * 100) / 100, y: Math.round(este * 100) / 100 };
+}
+
+// Convierte un FeatureCollection/Feature/Geometry GeoJSON en lista de pertenencias
+function geojsonAPertenencias(gj){
+  const features = [];
+  const colecciones = Array.isArray(gj) ? gj : [gj];
+  colecciones.forEach(g => {
+    if (!g) return;
+    if (g.type === 'FeatureCollection') features.push(...(g.features || []));
+    else if (g.type === 'Feature') features.push(g);
+    else if (g.type) features.push({ type: 'Feature', properties: {}, geometry: g });
+  });
+
+  const lista = [];
+  const errores = [];
+  const usados = {};
+  const puntos = [];   // features de tipo Point/MultiPoint (vértices sueltos)
+  features.forEach((f, idx) => {
+    const geom = f.geometry;
+    if (!geom) return;
+    if (geom.type === 'Point' || geom.type === 'MultiPoint') {
+      const coords = geom.type === 'Point' ? [geom.coordinates] : geom.coordinates;
+      coords.forEach(c => puntos.push({ c, props: f.properties || {}, orden: puntos.length }));
+      return;
+    }
+    const props = f.properties || {};
+    const claves = Object.keys(props);
+    const prop = nombres => { const k = claves.find(k => nombres.includes(k.toLowerCase())); return k ? props[k] : undefined; };
+    let idBase = prop(['id_pertenencia', 'id_pert', 'id_p', 'pertenencia', 'nombre', 'name', 'id']);
+    idBase = (idBase !== undefined && idBase !== null && String(idBase).trim() !== '') ? String(idBase).trim() : `P${idx + 1}`;
+    const idSol = String(prop(['id_solicitud', 'id_sol', 'id_pol']) ?? '1');
+
+    let poligonos = [];
+    if (geom.type === 'Polygon') poligonos = [geom.coordinates];
+    else if (geom.type === 'MultiPolygon') poligonos = geom.coordinates;
+    else { errores.push(`Elemento ${idx + 1} (${idBase}): geometría ${geom.type} ignorada (se esperan polígonos)`); return; }
+
+    poligonos.forEach((rings, j) => {
+      const anillo = (rings && rings[0]) || [];       // solo anillo exterior
+      let id_p = poligonos.length > 1 ? `${idBase}-${j + 1}` : idBase;
+      if (usados[id_p]) id_p = `${id_p}_${idx + 1}`;
+      usados[id_p] = true;
+
+      const vertices = [];
+      let fuera = 0;
+      anillo.forEach(c => {
+        const v = coordAVertice(c);
+        if (!v) { fuera++; return; }
+        vertices.push(v);
+      });
+      // Quitar vértice de cierre repetido (GeoJSON/Shapefile repiten el primero al final)
+      if (vertices.length > 1) {
+        const p0 = vertices[0], pn = vertices[vertices.length - 1];
+        if (p0.x === pn.x && p0.y === pn.y) vertices.pop();
+      }
+      if (fuera > 0) errores.push(`${id_p}: ${fuera} vértice(s) fuera de rango POSGAR Faja 2 omitidos`);
+      if (vertices.length < 3) { errores.push(`${id_p}: menos de 3 vértices válidos, se omite`); return; }
+      vertices.forEach((v, k) => v.id_v = String(k + 1));
+      lista.push({ id_p, id_sol: idSol, vertices });
+    });
+  });
+
+  if (puntos.length > 0) {
+    const r = puntosAPertenencias(puntos, usados);
+    lista.push(...r.lista);
+    errores.push(...r.errores);
+  }
+  return { lista, errores };
+}
+
+/**
+ * Arma pertenencias a partir de vértices sueltos (features Point).
+ * Agrupa por un campo de pertenencia y ordena por un campo de vértice.
+ * Los nombres de campo de shapefile se truncan a 10 letras (ej. "pertenenci"),
+ * por eso se buscan por prefijo. Si con el campo de pertenencia todos los grupos
+ * quedan con menos de 3 puntos pero con el de vértice no, se asume que están
+ * cruzados y se intercambian.
+ */
+function puntosAPertenencias(puntos, usados){
+  const errores = [];
+  const claves = Object.keys(puntos[0].props || {});
+  const buscarCampo = prefijos => claves.find(k => prefijos.some(p => k.toLowerCase().startsWith(p)));
+  let campoPert = buscarCampo(['id_pert', 'id_p', 'pertenen', 'pert']);
+  let campoVert = buscarCampo(['id_vert', 'id_v', 'vertice', 'vert', 'orden', 'nro']);
+  const campoSol = buscarCampo(['id_sol', 'id_pol']);
+
+  const agrupar = campo => {
+    const g = {};
+    puntos.forEach(pt => {
+      const k = campo ? String(pt.props[campo] ?? '') : 'P1';
+      (g[k] = g[k] || []).push(pt);
+    });
+    return g;
+  };
+  const todosChicos = g => Object.values(g).every(arr => arr.length < 3);
+
+  let grupos = agrupar(campoPert);
+  if (campoPert && todosChicos(grupos)) {
+    if (campoVert && !todosChicos(agrupar(campoVert))) {
+      [campoPert, campoVert] = [campoVert, campoPert];
+      grupos = agrupar(campoPert);
+    } else {
+      grupos = agrupar(null);   // un solo polígono con todos los puntos
+      campoPert = null;
+    }
+  }
+  console.log(`📍 Puntos: ${puntos.length}, agrupados por "${campoPert || '(ninguno)'}", ordenados por "${campoVert || '(orden del archivo)'}"`);
+
+  const lista = [];
+  Object.entries(grupos).forEach(([clave, pts]) => {
+    pts.sort((a, b) => {
+      if (campoVert) {
+        const va = Number(a.props[campoVert]), vb = Number(b.props[campoVert]);
+        if (!isNaN(va) && !isNaN(vb) && va !== vb) return va - vb;
+      }
+      return a.orden - b.orden;
+    });
+    let id_p = (campoPert && clave !== '') ? (/^\d+$/.test(clave) ? `P${clave}` : clave) : `P${lista.length + 1}`;
+    if (usados[id_p]) id_p = `${id_p}_${lista.length + 1}`;
+    usados[id_p] = true;
+
+    const vertices = [];
+    let fuera = 0;
+    pts.forEach(pt => { const v = coordAVertice(pt.c); if (v) vertices.push(v); else fuera++; });
+    if (vertices.length > 1) {
+      const p0 = vertices[0], pn = vertices[vertices.length - 1];
+      if (p0.x === pn.x && p0.y === pn.y) vertices.pop();
+    }
+    if (fuera > 0) errores.push(`${id_p}: ${fuera} vértice(s) fuera de rango POSGAR Faja 2 omitidos`);
+    if (vertices.length < 3) { errores.push(`${id_p}: menos de 3 vértices válidos, se omite`); return; }
+    vertices.forEach((v, k) => v.id_v = String(k + 1));
+    const idSol = campoSol ? String(pts[0].props[campoSol] ?? '1') : '1';
+    lista.push({ id_p, id_sol: idSol, vertices });
+  });
+  return { lista, errores };
+}
+
+function finalizarImportGeo(gj, origen){
+  const { lista, errores } = geojsonAPertenencias(gj);
+  if (errores.length > 0) alert(`⚠️ ADVERTENCIAS EN ${origen}:\n\n` + errores.join("\n"));
+  if (lista.length === 0) { alert(`No se encontraron polígonos válidos en ${origen}`); return; }
+  console.log(`✅ ${origen}: ${lista.length} pertenencia(s) importada(s)`);
+  aplicarPertenenciasImportadas(lista);
+}
+
+// JSON: GeoJSON o el formato interno [{id_p, id_sol, vertices:[{id_v,x,y}]}]
+function importarPertenenciasJSON(file){
+  const reader = new FileReader();
+  reader.onload = e => {
+    let data;
+    try { data = JSON.parse(e.target.result); }
+    catch (err) { alert("El archivo JSON no es válido: " + err.message); return; }
+
+    const esInterno = Array.isArray(data) && data.length > 0 && data[0] && Array.isArray(data[0].vertices);
+    if (esInterno) {
+      const lista = data.map((p, i) => ({
+        id_p: String(p.id_p ?? `P${i + 1}`),
+        id_sol: String(p.id_sol ?? '1'),
+        vertices: p.vertices.map((v, k) => ({ id_v: String(v.id_v ?? k + 1), x: Number(v.x), y: Number(v.y) }))
+      })).filter(p => p.vertices.length >= 3);
+      aplicarPertenenciasImportadas(lista);
+      return;
+    }
+    finalizarImportGeo(data, 'JSON');
+  };
+  reader.readAsText(file, "UTF-8");
+}
+
+// Shapefile: .zip completo, o .shp (+ .dbf + .prj) seleccionados juntos
+async function importarPertenenciasShapefile(files, buscar){
+  if (typeof shp === 'undefined') { alert("No se pudo cargar la librería de Shapefile (shpjs). Verifique la conexión."); return; }
+  try {
+    let gj;
+    const zip = buscar('zip');
+    if (zip) {
+      gj = await shp(await zip.arrayBuffer());
+    } else {
+      const shpFile = buscar('shp'), dbfFile = buscar('dbf'), prjFile = buscar('prj');
+      const prj = prjFile ? await prjFile.text() : undefined;
+      const geoms = shp.parseShp(await shpFile.arrayBuffer(), prj);
+      const props = dbfFile ? shp.parseDbf(await dbfFile.arrayBuffer()) : geoms.map(() => ({}));
+      gj = shp.combine([geoms, props]);
+    }
+    finalizarImportGeo(gj, 'SHAPEFILE');
+  } catch (err) {
+    console.error(err);
+    alert("Error leyendo el Shapefile: " + err.message);
+  }
+}
+
+// Importar CSV Pertenencias
+function importarPertenenciasCSV(file){
 
   const reader = new FileReader();
   reader.onload = e => {
@@ -1389,12 +1629,7 @@ function importarDesdeCSV(){
       console.log(`  Pertenencia ${pol.id_p}: ${pol.vertices.length} vértices`);
     });
 
-    multipoligonos = Object.values(tempPol);
-
-    document.getElementById("multipoligonos").value = JSON.stringify(multipoligonos);
-    construirPerimetroDesdePertenencias();
-    dibujarMultipoligonos();
-    actualizarPanelVerificacion();
+    aplicarPertenenciasImportadas(Object.values(tempPol));
   };
   reader.readAsText(file,"UTF-8");
 }
