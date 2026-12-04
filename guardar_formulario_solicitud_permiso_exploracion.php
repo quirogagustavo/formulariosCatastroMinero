@@ -41,19 +41,6 @@ if (empty($exp_siged) || !is_array($puntos) || count($puntos) < 3) {
     die("Datos incompletos o inválidos.");
 }
 
-// Aplicar corrección para polígonos de 4 puntos (evitar forma de reloj de arena)
-if (count($puntos) === 4) {
-    // Reordenar: V3 (índice 2) → V1 (índice 0) → V4 (índice 3) → V2 (índice 1)
-    $puntos_corregidos = [
-        $puntos[2], // V3 primero
-        $puntos[0], // V1 segundo
-        $puntos[3], // V4 tercero
-        $puntos[1]  // V2 cuarto
-    ];
-    $puntos = $puntos_corregidos;
-    echo '<p style="color: blue;"><strong>Nota:</strong> Se aplicó corrección automática para 4 puntos (orden V3→V1→V4→V2) para evitar forma de reloj de arena.</p>';
-}
-
         $coords = array_map(function($p) {
             // En el formulario, guardamos puntos como x = NORTE, y = ESTE
             // Para el WKT (X Y) debemos enviar (ESTE, NORTE)
@@ -123,4 +110,3 @@ if ($result) {
 }
     
 ?>
-

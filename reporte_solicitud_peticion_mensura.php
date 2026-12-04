@@ -22,12 +22,20 @@ if ($busqueda_expte !== '') {
 }
 
 $sql = "
-    SELECT *
+  SELECT expte_siged, denom, depto, minerales, tipo_yac
+  FROM (
+    SELECT expte_siged, denom, depto, minerales, tipo_yac, 1 AS origen_orden
     FROM registro_grafico.gra_cm_mensura_area_pga07
+    UNION ALL
+    SELECT expte_siged, denom, depto, minerales, tipo_yac, 2 AS origen_orden
+    FROM registro_grafico.gra_cm_minas_pga07
+    WHERE fecha_baja IS NULL
+  ) AS expedientes
 ";
 
 if ($where) {
     $sql .= " WHERE " . implode(" AND ", $where);
+  $sql .= " ORDER BY origen_orden, expte_siged, denom LIMIT 1";
 }
 
 $result = null;
@@ -212,18 +220,49 @@ if ($busqueda_expte !== '') {
 
     // Perimetros - Calcular superficie directamente desde geometría
     $sql1 = "
+      SELECT 
+        perimetros.perimetro_id,
+        perimetros.expte_siged,
+        perimetros.sup_graf_ha,
+        perimetros.sup_decla_ha,
+        perimetros.geom_original,
+        perimetros.vertices
+      FROM (
         SELECT 
-            t.mensar_id,
-            t.expte_siged,
-            ST_Area(t.geom) / 10000 as sup_graf_ha,
-            t.sup_decla_ha,
-            t.geom AS geom_original,
-            json_agg(json_build_object('x', ST_X((dp).geom), 'y', ST_Y((dp).geom))) AS vertices
+          t.mensar_id::text AS perimetro_id,
+          t.expte_siged,
+          ST_Area(t.geom) / 10000 as sup_graf_ha,
+          t.sup_decla_ha,
+          t.geom AS geom_original,
+          json_agg(json_build_object('x', ST_X((dp).geom), 'y', ST_Y((dp).geom))) AS vertices,
+          1 AS origen_orden
         FROM registro_grafico.gra_cm_mensura_area_pga07 t
         JOIN LATERAL ST_DumpPoints(t.geom) AS dp ON true
         WHERE t.expte_siged ILIKE $1
         GROUP BY t.expte_siged, t.sup_decla_ha, t.geom, t.mensar_id
-        ORDER BY t.expte_siged, t.mensar_id
+
+        UNION ALL
+
+        SELECT 
+          t.mina_id::text AS perimetro_id,
+          t.expte_siged,
+          ST_Area(t.geom) / 10000 as sup_graf_ha,
+          t.sup_decl_ha AS sup_decla_ha,
+          t.geom AS geom_original,
+          json_agg(json_build_object('x', ST_X((dp).geom), 'y', ST_Y((dp).geom))) AS vertices,
+          2 AS origen_orden
+        FROM registro_grafico.gra_cm_minas_pga07 t
+        JOIN LATERAL ST_DumpPoints(t.geom) AS dp ON true
+        WHERE t.expte_siged ILIKE $1
+          AND t.fecha_baja IS NULL
+          AND NOT EXISTS (
+            SELECT 1
+            FROM registro_grafico.gra_cm_mensura_area_pga07 m
+            WHERE m.expte_siged ILIKE $1
+          )
+        GROUP BY t.expte_siged, t.sup_decl_ha, t.geom, t.mina_id
+      ) AS perimetros
+      ORDER BY perimetros.origen_orden, perimetros.expte_siged, perimetros.perimetro_id
     ";
 
     $sql3 = "
@@ -276,7 +315,10 @@ if ($busqueda_expte !== '') {
         FROM registro_grafico.gra_cm_mensura_pertenencias_pga07 t
         WHERE t.expte_siged ILIKE $1
           AND t.fecha_baja IS NULL
-        ORDER BY t.mens_id ASC, t.id_pert::text ASC
+        ORDER BY
+            CASE WHEN t.id_pert::text ~ '^[0-9]+$' THEN t.id_pert::text::int END ASC NULLS LAST,
+            t.id_pert::text ASC,
+            t.mens_id ASC
     ";
 
     $result1 = pg_query_params($conn, $sql1, $params);
@@ -287,7 +329,7 @@ if ($busqueda_expte !== '') {
         echo "<h3>COORDENADAS PERIMETRO MINA</h3>";
         while ($row1 = pg_fetch_assoc($result1)) {
             echo "Expte: " . htmlspecialchars($row1['expte_siged']) . 
-                 " | ID: " . htmlspecialchars($row1['mensar_id']) . 
+                 " | ID: " . htmlspecialchars($row1['perimetro_id']) . 
                  " | Superficie Declarada: " . $row1['sup_decla_ha'] .
                  " | Superficie Graficada: " . $row1['sup_graf_ha'] . "<br><br>";
             $vertices = json_decode($row1['vertices'], true);
