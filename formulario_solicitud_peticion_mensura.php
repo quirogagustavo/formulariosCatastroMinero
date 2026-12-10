@@ -420,7 +420,7 @@ if (!isset($_SESSION['usuario'])) {
         <small class="form-text text-muted">
           Formato: <code>id_solicitud;id_pertenencia;id_vertice;este;norte</code><br>
           Ejemplo: <code>1;P1;1;2457558,74;6557062,97</code><br>
-          JSON/GeoJSON: polígonos, multipolígonos o puntos (vértices agrupados por pertenencia). Shapefile: <code>.zip</code> con .shp/.dbf/.prj, o seleccione juntos los archivos .shp, .dbf y .prj.<br>
+          JSON/GeoJSON: polígonos, multipolígonos o puntos (vértices agrupados por pertenencia). Shapefile: <code>.zip</code> con .shp/.dbf/.prj, o seleccione juntos los archivos .shp, .shx, .dbf y .prj (recomendado).<br>
           Coordenadas en el sistema seleccionado arriba, o geográficas (lat/lon WGS84) que se convierten automáticamente.
         </small>
       </div>
@@ -589,6 +589,9 @@ if (!isset($_SESSION['usuario'])) {
   let solicitudesMensura = [];
   let layersPoligonos = [];
   let layersSolicitudes = [];
+  // Rótulos (nombre y números de vértice) de cada capa, para poder borrarlos al redibujar
+  let etiquetasPoligonos = [];
+  let etiquetasSolicitudes = [];
   // Para ingreso manual temporal - PERÍMETRO
   let perimetroVertices = [];
   let perimetroLayers = [];
@@ -614,6 +617,8 @@ if (!isset($_SESSION['usuario'])) {
 function dibujarMultipoligonos(){
   layersPoligonos.forEach(l=>map.removeLayer(l));
   layersPoligonos=[];
+  etiquetasPoligonos.forEach(l=>map.removeLayer(l));
+  etiquetasPoligonos=[];
 
   multipoligonos.forEach(pol=>{
     if(pol.vertices.length<3) return;
@@ -635,22 +640,22 @@ function dibujarMultipoligonos(){
     const lonCentroid = coords.reduce((sum,c)=>sum+c[1],0)/coords.length;
    
    
-    L.marker([latCentroid,lonCentroid],{
+    etiquetasPoligonos.push(L.marker([latCentroid,lonCentroid],{
     icon: L.divIcon({
     className: 'pertenencia-label',
     html: `Pertenencia ${pol.id_p}`
     })
-    }).addTo(map);
+    }).addTo(map));
 
     pol.vertices.forEach(p=>{
       const [lon,lat] = proj4(fromProjection,toProjection,[p.y,p.x]);
-      L.marker([lat,lon],{
+      etiquetasPoligonos.push(L.marker([lat,lon],{
     icon: L.divIcon({
         className: 'vertice-label',
         html: `${p.id_v}`,
         iconAnchor: [-5, -5] 
     })
-    }).addTo(map);
+    }).addTo(map));
     });
   });
   ajustarVista(); 
@@ -661,6 +666,8 @@ function dibujarMultipoligonos(){
 function dibujarSolicitudes(){
   layersSolicitudes.forEach(l=>map.removeLayer(l));
   layersSolicitudes=[];
+  etiquetasSolicitudes.forEach(l=>map.removeLayer(l));
+  etiquetasSolicitudes=[];
 
   solicitudesMensura.forEach(pol=>{
     if(!pol.vertices || pol.vertices.length<3) return;
@@ -675,22 +682,22 @@ function dibujarSolicitudes(){
 
     const latCentroid = coords.reduce((s,c)=>s+c[0],0)/coords.length;
     const lonCentroid = coords.reduce((s,c)=>s+c[1],0)/coords.length;
-    L.marker([latCentroid,lonCentroid],{
+    etiquetasSolicitudes.push(L.marker([latCentroid,lonCentroid],{
     icon: L.divIcon({
         className: 'poligono-label',
         html: `Polígono ${pol.id_mensura}`
     })
-    }).addTo(map);
+    }).addTo(map));
 
     
     pol.vertices.forEach(p=>{
       const [lon,lat] = proj4(fromProjection,toProjection,[p.y,p.x]);
-      L.marker([lat,lon],{
+      etiquetasSolicitudes.push(L.marker([lat,lon],{
         icon: L.divIcon({
         className: 'vertice-label',
         html: `${p.id_v}`
         })
-        }).addTo(map);
+        }).addTo(map));
         });
       });
 
@@ -1406,8 +1413,12 @@ function geojsonAPertenencias(gj){
     const props = f.properties || {};
     const claves = Object.keys(props);
     const prop = nombres => { const k = claves.find(k => nombres.includes(k.toLowerCase())); return k ? props[k] : undefined; };
-    let idBase = prop(['id_pertenencia', 'id_pert', 'id_p', 'pertenencia', 'nombre', 'name', 'id']);
+    // Campo de pertenencia: por prefijo, porque shapefile trunca a 10 letras ("pertenenci") o se abrevia ("Pert")
+    const kPert = claves.find(k => /^(id_?pert|pert)/i.test(k));
+    let idBase = kPert ? props[kPert] : prop(['nombre', 'name', 'id']);
+    if (typeof idBase === 'boolean') idBase = undefined;   // campos "id" booleanos de QGIS no sirven como nombre
     idBase = (idBase !== undefined && idBase !== null && String(idBase).trim() !== '') ? String(idBase).trim() : `P${idx + 1}`;
+    if (/^\d+$/.test(idBase)) idBase = `P${idBase}`;     // 3 → P3, igual que en puntos
     const idSol = String(prop(['id_solicitud', 'id_sol', 'id_pol']) ?? '1');
 
     let poligonos = [];
@@ -1445,6 +1456,8 @@ function geojsonAPertenencias(gj){
     lista.push(...r.lista);
     errores.push(...r.errores);
   }
+  // Orden natural por nombre (P2 antes que P10), no por el orden en que vienen en el archivo
+  lista.sort((a, b) => String(a.id_p).localeCompare(String(b.id_p), 'es', { numeric: true }));
   return { lista, errores };
 }
 
@@ -1546,6 +1559,67 @@ function importarPertenenciasJSON(file){
   reader.readAsText(file, "UTF-8");
 }
 
+/**
+ * Reescribe un .shp con sus registros contiguos.
+ * QGIS/GDAL a veces dejan bytes sobrantes entre registros al editar en el lugar;
+ * GDAL los saltea usando el .shx, pero shpjs lee el .shp de corrido y falla.
+ * - Con .shx: toma la posición exacta de cada registro desde el índice.
+ * - Sin .shx: recorre el .shp y, si un encabezado no es válido, busca el siguiente.
+ * Devuelve { buffer, reparado } (reparado=true si hubo que mover algo).
+ */
+function repararShp(shpBuf, shxBuf){
+  const v = new DataView(shpBuf);
+  const largo = shpBuf.byteLength;
+  if (largo < 100) return { buffer: shpBuf, reparado: false };
+  const tipo = v.getInt32(32, true);
+  const registros = [];   // [offset, largoContenido]
+
+  const registroValido = (off, nro) => {
+    if (off + 12 > largo) return false;
+    const n = v.getInt32(off, false), cl = v.getInt32(off + 4, false) * 2;
+    const t = v.getInt32(off + 8, true);
+    return (nro === null || n === nro) && cl >= 4 && off + 8 + cl <= largo && (t === tipo || t === 0);
+  };
+
+  if (shxBuf && shxBuf.byteLength >= 100) {
+    const x = new DataView(shxBuf);
+    for (let p = 100; p + 8 <= shxBuf.byteLength; p += 8) {
+      const off = x.getInt32(p, false) * 2;
+      if (registroValido(off, null)) registros.push([off, v.getInt32(off + 4, false) * 2]);
+    }
+  } else {
+    let off = 100, nro = 1;
+    while (off + 8 <= largo) {
+      if (!registroValido(off, nro)) {
+        let k = off + 1;
+        while (k + 12 <= largo && !registroValido(k, nro)) k++;
+        if (k + 12 > largo) break;
+        off = k;
+      }
+      const cl = v.getInt32(off + 4, false) * 2;
+      registros.push([off, cl]);
+      off += 8 + cl; nro++;
+    }
+  }
+
+  // ¿Ya estaba contiguo? Entonces no se toca.
+  let esperado = 100, contiguo = true;
+  for (const [off, cl] of registros) { if (off !== esperado) { contiguo = false; break; } esperado += 8 + cl; }
+  if (contiguo && esperado === largo) return { buffer: shpBuf, reparado: false };
+
+  const total = 100 + registros.reduce((s, [, cl]) => s + 8 + cl, 0);
+  const out = new Uint8Array(total);
+  out.set(new Uint8Array(shpBuf, 0, 100), 0);
+  let pos = 100, nro = 1;
+  for (const [off, cl] of registros) {
+    out.set(new Uint8Array(shpBuf, off, 8 + cl), pos);
+    new DataView(out.buffer).setInt32(pos, nro++, false);   // renumerar
+    pos += 8 + cl;
+  }
+  new DataView(out.buffer).setInt32(24, total / 2, false);   // largo del archivo en palabras de 16 bits
+  return { buffer: out.buffer, reparado: true };
+}
+
 // Shapefile: .zip completo, o .shp (+ .dbf + .prj) seleccionados juntos
 async function importarPertenenciasShapefile(files, buscar){
   if (typeof shp === 'undefined') { alert("No se pudo cargar la librería de Shapefile (shpjs). Verifique la conexión."); return; }
@@ -1553,12 +1627,35 @@ async function importarPertenenciasShapefile(files, buscar){
     let gj;
     const zip = buscar('zip');
     if (zip) {
-      gj = await shp(await zip.arrayBuffer());
+      try {
+        gj = await shp(await zip.arrayBuffer());
+      } catch (err) {
+        throw new Error(`no se pudo leer ${zip.name}: ${err.message}. ` +
+                        `Pruebe seleccionando juntos los archivos sueltos (.shp, .shx, .dbf y .prj): ` +
+                        `así el sistema puede reparar shapefiles editados en QGIS.`);
+      }
     } else {
-      const shpFile = buscar('shp'), dbfFile = buscar('dbf'), prjFile = buscar('prj');
+      const shpFile = buscar('shp'), dbfFile = buscar('dbf'), prjFile = buscar('prj'), shxFile = buscar('shx');
       const prj = prjFile ? await prjFile.text() : undefined;
-      const geoms = shp.parseShp(await shpFile.arrayBuffer(), prj);
-      const props = dbfFile ? shp.parseDbf(await dbfFile.arrayBuffer()) : geoms.map(() => ({}));
+      let geoms;
+      try {
+        const rep = repararShp(await shpFile.arrayBuffer(), shxFile ? await shxFile.arrayBuffer() : null);
+        if (rep.reparado) console.warn(`🔧 ${shpFile.name}: tenía bytes sobrantes entre registros; se reordenó antes de leerlo.`);
+        geoms = shp.parseShp(rep.buffer, prj);
+      } catch (err) {
+        throw new Error(`no se pudo leer ${shpFile.name} (${shpFile.size} bytes): ${err.message}. ` +
+                        `Verifique que el .shp no esté dañado o incompleto, o expórtelo de nuevo desde QGIS.`);
+      }
+      let props = geoms.map(() => ({}));
+      if (dbfFile) {
+        try {
+          props = shp.parseDbf(await dbfFile.arrayBuffer());
+        } catch (err) {
+          console.warn('DBF ilegible:', err);
+          alert(`⚠️ No se pudo leer ${dbfFile.name}: ${err.message}\n\nSe importan las geometrías sin atributos (pertenencias P1, P2…).`);
+        }
+      }
+      if (props.length !== geoms.length) props = geoms.map((_, i) => props[i] || {});
       gj = shp.combine([geoms, props]);
     }
     finalizarImportGeo(gj, 'SHAPEFILE');
@@ -1971,6 +2068,16 @@ function analizarPoligonosImportados() {
 }
 
 // Construye el perímetro de mensura a partir de las pertenencias cargadas (envolvente convexa)
+/**
+ * Arma el perímetro de mensura como la UNIÓN de las pertenencias (contorno exterior real).
+ * Se trabaja en coordenadas planas POSGAR [ESTE, NORTE], así los vértices del perímetro
+ * coinciden exactamente con los de las pertenencias.
+ * - Coordenadas redondeadas a 1 cm antes de unir, para que límites compartidos cierren.
+ * - Huecos interiores (separaciones entre pertenencias vecinas) se descartan con aviso.
+ * - Si las pertenencias no son contiguas, se usa el bloque más grande y se avisa.
+ * - Se quitan vértices alineados (donde un límite interno toca el borde).
+ * - Primer vértice al NOROESTE y sentido HORARIO, según la normativa catastral.
+ */
 function construirPerimetroDesdePertenencias() {
   if (!multipoligonos || multipoligonos.length === 0) {
     solicitudesMensura = [];
@@ -1980,51 +2087,63 @@ function construirPerimetroDesdePertenencias() {
     return;
   }
 
-  console.log('🔧 Construyendo perímetro desde ' + multipoligonos.length + ' pertenencia(s)...');
-  
-  // Recolectar TODOS los puntos de todas las pertenencias
-  let allPoints = [];
-  multipoligonos.forEach((pol, idx) => {
-    if (pol.vertices && pol.vertices.length >= 3) {
-      pol.vertices.forEach(v => {
-        const [lon, lat] = proj4(fromProjection, toProjection, [v.y, v.x]);
-        allPoints.push(turf.point([lon, lat]));
-      });
-      console.log(`  Pertenencia ${pol.id_p}: ${pol.vertices.length} vértices`);
-    }
+  console.log('🔧 Construyendo perímetro (unión) desde ' + multipoligonos.length + ' pertenencia(s)...');
+  const cm = n => Math.round(n * 100) / 100;
+
+  const poligonos = [];
+  multipoligonos.forEach(pol => {
+    if (!pol.vertices || pol.vertices.length < 3) return;
+    const anillo = pol.vertices.map(v => [cm(Number(v.y)), cm(Number(v.x))]);   // [ESTE, NORTE]
+    const p0 = anillo[0], pn = anillo[anillo.length - 1];
+    if (p0[0] !== pn[0] || p0[1] !== pn[1]) anillo.push([p0[0], p0[1]]);
+    if (anillo.length >= 4) poligonos.push(turf.polygon([anillo]));
   });
 
-  if (allPoints.length < 3) {
-    console.error('❌ No hay suficientes puntos para construir el perímetro.');
+  if (poligonos.length === 0) {
+    console.error('❌ No hay pertenencias válidas para construir el perímetro.');
     return;
   }
 
-  console.log(`  Total de puntos: ${allPoints.length}`);
-
   try {
-    // Crear FeatureCollection con todos los puntos
-    const points = turf.featureCollection(allPoints);
-    
-    // Calcular envolvente convexa (convex hull)
-    const convexHull = turf.convex(points);
-    
-    if (!convexHull || !convexHull.geometry) {
-      console.error('❌ No se pudo calcular la envolvente convexa.');
-      return;
+    let union = poligonos[0];
+    for (let k = 1; k < poligonos.length; k++) {
+      const r = turf.union(union, poligonos[k]);
+      if (r) union = r;
     }
 
-    const coords = convexHull.geometry.coordinates[0];
-    console.log(`  Envolvente convexa: ${coords.length - 1} vértices (${coords.length} con cierre)`);
-    
-    // Convertir a POSGAR 2007 y crear vértices
-    const verticesPerimetro = coords.slice(0, -1).map((coord, idx) => {
-      const [lon, lat] = coord;
-      const [este, norte] = proj4(toProjection, fromProjection, [lon, lat]);
-      return { id_v: idx + 1, x: norte, y: este };
-    });
+    const avisos = [];
+    let anillos;   // anillos del polígono elegido: [exterior, ...huecos]
+    if (union.geometry.type === 'MultiPolygon') {
+      const partes = union.geometry.coordinates;
+      partes.sort((a, b) => Math.abs(areaPlana(b[0])) - Math.abs(areaPlana(a[0])));
+      anillos = partes[0];
+      avisos.push(`Las pertenencias forman ${partes.length} bloques separados; el perímetro se arma con el más grande. Revise que las pertenencias sean contiguas.`);
+    } else {
+      anillos = union.geometry.coordinates;
+    }
+    if (anillos.length > 1) {
+      const huecos = anillos.slice(1).map(h => Math.abs(areaPlana(h)));
+      const total = huecos.reduce((a, b) => a + b, 0);
+      avisos.push(`Hay ${huecos.length} hueco(s) entre pertenencias (${total.toFixed(2)} m² en total); no se incluyen en el perímetro. Revise que los límites compartidos coincidan.`);
+    }
 
-    const area = turf.area(convexHull);
-    console.log(`✅ Perímetro final: ${verticesPerimetro.length} vértices, área: ${area.toFixed(2)} m²`);
+    // Anillo exterior sin cierre y sin vértices alineados
+    let ext = anillos[0].slice(0, -1);
+    ext = quitarVerticesAlineados(ext, 0.01);
+
+    // Sentido horario (área con signo negativa en ejes ESTE/NORTE)
+    if (areaPlana(ext) > 0) ext.reverse();
+    // Primer vértice: mayor NORTE; en empate, menor ESTE
+    let inicio = 0;
+    ext.forEach((c, i) => {
+      const b = ext[inicio];
+      if (c[1] > b[1] || (c[1] === b[1] && c[0] < b[0])) inicio = i;
+    });
+    ext = ext.slice(inicio).concat(ext.slice(0, inicio));
+
+    const verticesPerimetro = ext.map(([este, norte], idx) => ({ id_v: idx + 1, x: norte, y: este }));
+    console.log(`✅ Perímetro (unión): ${verticesPerimetro.length} vértices, área: ${(Math.abs(areaPlana(ext)) / 10000).toFixed(2)} ha`);
+    if (avisos.length) { console.warn(avisos.join('\n')); alert('⚠️ PERÍMETRO DE MENSURA:\n\n' + avisos.join('\n\n')); }
 
     solicitudesMensura = [{ id_mensura: 1, vertices: verticesPerimetro, sup_decl: 0, sup_graf_ha: 0 }];
     document.getElementById('solicitudes_mensura').value = JSON.stringify(solicitudesMensura);
@@ -2032,11 +2151,37 @@ function construirPerimetroDesdePertenencias() {
     dibujarSolicitudes();
     actualizarLista();
     actualizarPanelVerificacion();
-    
+
   } catch (error) {
     console.error('❌ Error al construir perímetro:', error);
     alert('⚠️ Error al construir el perímetro: ' + error.message + '\n\nAbre la consola (F12) para ver detalles.');
   }
+}
+
+// Área con signo (fórmula del polígono) de un anillo [[x,y],...]; positiva = antihorario
+function areaPlana(anillo) {
+  let a = 0;
+  for (let i = 0, n = anillo.length; i < n; i++) {
+    const [x1, y1] = anillo[i], [x2, y2] = anillo[(i + 1) % n];
+    a += x1 * y2 - x2 * y1;
+  }
+  return a / 2;
+}
+
+// Quita vértices que están sobre la recta entre su anterior y su siguiente (desvío < tol metros)
+function quitarVerticesAlineados(anillo, tol) {
+  let pts = anillo.slice();
+  let cambio = true;
+  while (cambio && pts.length > 3) {
+    cambio = false;
+    for (let i = 0; i < pts.length && pts.length > 3; i++) {
+      const a = pts[(i - 1 + pts.length) % pts.length], b = pts[i], c = pts[(i + 1) % pts.length];
+      const largo = Math.hypot(c[0] - a[0], c[1] - a[1]);
+      const desvio = largo === 0 ? 0 : Math.abs((c[0] - a[0]) * (a[1] - b[1]) - (a[0] - b[0]) * (c[1] - a[1])) / largo;
+      if (desvio < tol) { pts.splice(i, 1); cambio = true; i--; }
+    }
+  }
+  return pts;
 }
 </script>
 
