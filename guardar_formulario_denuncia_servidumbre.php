@@ -102,7 +102,7 @@ foreach ($poligonos as $j => $f) {
 
     $tipo_serv = $tipo_servidumbre_entidad[count($lineas) + $j] ?? null;
     $objeto    = $objeto_servidumbre_entidad[count($lineas) + $j] ?? null;
-    $departamento = $departamento_entidad[$j] ?? null;
+    $departamento = $departamento_entidad[count($lineas) + $j] ?? null;
     $sup_ha    = floatval($superficie_entidad[$j] ?? 0);
 
     $next_id = next_id($db, 'registro_grafico.gra_cm_servidumbres_pol_pga07', 'serv_pol_id');

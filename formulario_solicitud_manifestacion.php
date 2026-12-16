@@ -24,6 +24,9 @@ if (!isset($_SESSION['usuario'])) {
   
   <!-- Funciones de transformación POSGAR -->
   <script src="posgar_transform.js?v=5.0"></script>
+  <script src="https://unpkg.com/shpjs@4.0.4/dist/shp.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="importar_geo.js?v=1.0"></script>
 
   <link href="style.css?v=<?=time()?>" rel="stylesheet" type="text/css" /> 
 
@@ -307,6 +310,14 @@ if (!isset($_SESSION['usuario'])) {
   <div class="row g-3 align-items-end">
     
     <legend class="h5">LUGAR DE EXTRACCIÓN MUESTRA</legend>
+  <?php
+    $geo_id = 'archivoGeoMuestra';
+    $geo_funcion = 'importarMuestra';
+    $geo_titulo = 'Importar punto de muestra desde GeoJSON o Shapefile';
+    $geo_ayuda = 'Debe contener un punto. Si hay varios, se pregunta cuál usar.';
+    include 'importar_geo_control.php';
+  ?>
+
     <div class="col-md-4">
       <label class="form-label fw-bold">X (NORTE) <small class="text-danger">Debe comenzar con 6</small></label>
       <input type="number" name="muestra_x" id="muestra_x" class="form-control" required step="0.01" placeholder="Ejemplo: 6677723.20">
@@ -328,6 +339,14 @@ if (!isset($_SESSION['usuario'])) {
     <div class="row g-3 align-items-end">
     
     <legend class="h5">AREA DE RECONOCIMIENTO</legend>
+  <?php
+    $geo_id = 'archivoGeo';
+    $geo_funcion = 'importarAreaReconocimiento';
+    $geo_titulo = 'Importar área desde GeoJSON o Shapefile';
+    $geo_ayuda = 'Debe contener el polígono del área, o sus vértices como puntos. Si hay varios polígonos, se pregunta cuál usar.';
+    include 'importar_geo_control.php';
+  ?>
+
     <div class="col-md-4">
       <label class="form-label fw-bold">X (NORTE) <small class="text-danger">Debe comenzar con 6</small></label>
       <input type="number" id="x" class="form-control" required step="0.01" placeholder="Ejemplo: 6677723.20">
@@ -598,8 +617,12 @@ if (!isset($_SESSION['usuario'])) {
           `Las coordenadas se guardarán en POSGAR 2007.`);
   }
 
-  // Usar POSGAR 2007 para visualización
-  const [lon, lat] = proj4('EPSG:5344', 'WGS84', [muestra_y, muestra_x]);
+  ubicarMuestra(muestra_y, muestra_x);
+}
+
+// Dibuja el punto de muestra en el mapa (coordenadas POSGAR 2007)
+function ubicarMuestra(este, norte) {
+  const [lon, lat] = proj4('EPSG:5344', 'WGS84', [este, norte]);
 
   // Si ya hay un marcador anterior, eliminarlo
   if (marcadorUnico) {
@@ -607,10 +630,51 @@ if (!isset($_SESSION['usuario'])) {
   }
 
   marcadorUnico = L.marker([lat, lon]).addTo(map)
-    .bindPopup(`ESTE: ${muestra_y.toFixed(2)}, NORTE: ${muestra_x.toFixed(2)}`)
+    .bindPopup(`ESTE: ${este.toFixed(2)}, NORTE: ${norte.toFixed(2)}`)
     .openPopup();
   
   map.setView([lat, lon], 13);
+}
+
+// Opciones de importación según el sistema elegido en el formulario
+function opcionesImportacion() {
+  return {
+    sistema: document.getElementById('sistema-coordenadas').value,
+    metodo: document.getElementById('metodoTransformacionManif').value
+  };
+}
+
+// Importar el punto de muestra desde GeoJSON / Shapefile (ver importar_geo.js)
+function importarMuestra(boton) {
+  ImportarGeo.ejecutar(boton, async () => {
+    const punto = await ImportarGeo.leerUnPunto('archivoGeoMuestra', opcionesImportacion());
+    if (!punto) return;
+    const [este, norte] = punto.coord;
+    document.getElementById("muestra_x").value = norte.toFixed(2);
+    document.getElementById("muestra_y").value = este.toFixed(2);
+    ubicarMuestra(este, norte);
+    alert(`✅ Punto de muestra importado (POSGAR 2007):\n\nESTE: ${este.toFixed(2)}\nNORTE: ${norte.toFixed(2)}` + ImportarGeo.textoAvisos(punto.avisos));
+  });
+}
+
+// Importar el área de reconocimiento desde GeoJSON / Shapefile
+function importarAreaReconocimiento(boton) {
+  if (coordenadasBloqueadas) {
+    alert("El ingreso de coordenadas está finalizado. Para importar un área, presione 'Reabrir ingreso de coordenadas'.");
+    return;
+  }
+  ImportarGeo.importarPoligono(boton, {
+    input: 'archivoGeo',
+    opciones: opcionesImportacion(),
+    actuales: puntos.length,
+    validar: true,
+    nota: "Presione 'Finalizar ingreso de coordenadas' antes de enviar el formulario.",
+    aplicar: nuevos => {
+      puntos = nuevos;
+      actualizarListaPuntos();
+      dibujarPoligono();
+    }
+  });
 }
 
 function eliminarUltimoPuntoUnico(event) {
@@ -804,7 +868,7 @@ function eliminarUltimoPuntoUnico(event) {
       if (indice >= 0 && indice < puntos.length) {
         const punto = puntos[indice];
         // Convertir coordenadas de POSGAR 2007 a WGS84 para el mapa
-        const [lon, lat] = proj4(fromProjection, toProjection, [punto.x, punto.y]);
+        const [lon, lat] = proj4(fromProjection, toProjection, [punto.y, punto.x]);
         // Hacer zoom al punto con nivel 17
         map.setView([lat, lon], 17);
       }
@@ -866,7 +930,8 @@ function eliminarUltimoPuntoUnico(event) {
         const n = vertices.length;
         for (let i = 0; i < n; i++) {
             const j = (i + 1) % n;
-            area += vertices[i].x * vertices[j].y - vertices[j].x * vertices[i].y;
+            // Los puntos guardan x = NORTE, y = ESTE; el área se calcula en ejes ESTE/NORTE
+            area += vertices[i].y * vertices[j].x - vertices[j].y * vertices[i].x;
         }
         return area / 2;
     }
@@ -960,14 +1025,14 @@ function eliminarUltimoPuntoUnico(event) {
         // Verificar punto noroeste
         let puntoNoroeste = 0;
         for (let i = 1; i < puntos.length; i++) {
-            if (puntos[i].y > puntos[puntoNoroeste].y || 
-                (puntos[i].y === puntos[puntoNoroeste].y && puntos[i].x < puntos[puntoNoroeste].x)) {
+            if (puntos[i].x > puntos[puntoNoroeste].x || 
+                (puntos[i].x === puntos[puntoNoroeste].x && puntos[i].y < puntos[puntoNoroeste].y)) {
                 puntoNoroeste = i;
             }
         }
         
         mensaje += `📍 Punto más al NOROESTE: V${puntoNoroeste + 1}\n`;
-        mensaje += `   ESTE: ${puntos[puntoNoroeste].x}, NORTE: ${puntos[puntoNoroeste].y}\n\n`;
+        mensaje += `   ESTE: ${puntos[puntoNoroeste].y}, NORTE: ${puntos[puntoNoroeste].x}\n\n`;
         
         if (puntoNoroeste === 0) {
             mensaje += "✅ Correcto: El primer punto es el noroeste\n";
@@ -977,7 +1042,11 @@ function eliminarUltimoPuntoUnico(event) {
         
         mensaje += `🔄 Orientación: ${area > 0 ? "❌ ANTIHORARIO (incorrecto)" : "✅ HORARIO (correcto)"}\n\n`;
         
-        if (puntoNoroeste !== 0 || area > 0) {
+        // Con 4 puntos mal ordenados los lados se cruzan (forma de moño)
+        const cruzado = ImportarGeo.descruzarCuatro(puntos) !== null;
+        if (cruzado) mensaje += "❌ Error: los lados del polígono se cruzan\n\n";
+        
+        if (puntoNoroeste !== 0 || area > 0 || cruzado) {
             mensaje += "🔧 Use el botón 'Corregir Secuencia' para solucionarlo automáticamente.";
         } else {
             mensaje += "🎉 ¡Secuencia correcta! Los puntos siguen la normativa catastral.";
@@ -995,38 +1064,35 @@ function eliminarUltimoPuntoUnico(event) {
         
         let cambiosRealizados = [];
         
-        // Caso especial: Si tenemos exactamente 4 puntos, aplicar el orden correcto V3→V1→V4→V2
-        if (puntos.length === 4) {
-            const puntosOriginales = [...puntos];
-            // Reordenar: V3 (índice 2) → V1 (índice 0) → V4 (índice 3) → V2 (índice 1)
-            puntos = [puntosOriginales[2], puntosOriginales[0], puntosOriginales[3], puntosOriginales[1]];
-            cambiosRealizados.push("✅ Aplicado orden específico para 4 puntos: V3→V1→V4→V2");
-        } else {
-            // Para otros casos, usar el algoritmo original
-            
-            // 1. Encontrar y reordenar desde punto noroeste
-            let puntoNoroeste = 0;
-            for (let i = 1; i < puntos.length; i++) {
-                if (puntos[i].y > puntos[puntoNoroeste].y || 
-                    (puntos[i].y === puntos[puntoNoroeste].y && puntos[i].x < puntos[puntoNoroeste].x)) {
-                    puntoNoroeste = i;
-                }
+        // Si 4 puntos se cargaron cruzados (forma de moño), armar primero el cuadrilátero
+        const descruzados = ImportarGeo.descruzarCuatro(puntos);
+        if (descruzados) {
+            puntos = descruzados;
+            cambiosRealizados.push("✅ Descruzados los lados del polígono");
+        }
+        
+        // 1. Encontrar y reordenar desde punto noroeste
+        let puntoNoroeste = 0;
+        for (let i = 1; i < puntos.length; i++) {
+            if (puntos[i].x > puntos[puntoNoroeste].x || 
+                (puntos[i].x === puntos[puntoNoroeste].x && puntos[i].y < puntos[puntoNoroeste].y)) {
+                puntoNoroeste = i;
             }
-            
-            if (puntoNoroeste !== 0) {
-                const nuevosDesdeNoroeste = puntos.slice(puntoNoroeste).concat(puntos.slice(0, puntoNoroeste));
-                puntos = nuevosDesdeNoroeste;
-                cambiosRealizados.push("✅ Reordenado desde punto noroeste");
-            }
-            
-            // 2. Verificar y corregir orientación horaria
-            const area = calcularAreaConSigno(puntos);
-            if (area > 0) {
-                const primero = puntos[0];
-                const resto = puntos.slice(1).reverse();
-                puntos = [primero, ...resto];
-                cambiosRealizados.push("✅ Invertido a sentido horario");
-            }
+        }
+        
+        if (puntoNoroeste !== 0) {
+            const nuevosDesdeNoroeste = puntos.slice(puntoNoroeste).concat(puntos.slice(0, puntoNoroeste));
+            puntos = nuevosDesdeNoroeste;
+            cambiosRealizados.push("✅ Reordenado desde punto noroeste");
+        }
+        
+        // 2. Verificar y corregir orientación horaria
+        const area = calcularAreaConSigno(puntos);
+        if (area > 0) {
+            const primero = puntos[0];
+            const resto = puntos.slice(1).reverse();
+            puntos = [primero, ...resto];
+            cambiosRealizados.push("✅ Invertido a sentido horario");
         }
         
         // 3. Actualizar interfaz

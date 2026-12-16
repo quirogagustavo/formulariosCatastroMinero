@@ -27,6 +27,9 @@ if (!isset($_SESSION['usuario'])) {
   
   <!-- Funciones de transformación POSGAR -->
   <script src="posgar_transform.js?v=5.0"></script>
+  <script src="https://unpkg.com/shpjs@4.0.4/dist/shp.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="importar_geo.js?v=1.0"></script>
 
  <link href="style.css" rel="stylesheet" type="text/css" /> 
 
@@ -404,6 +407,16 @@ if (!isset($_SESSION['usuario'])) {
     <label for="fileInput" class="form-label">Seleccionar DXF:</label>
     <input type="file" id="fileInput" class="form-control" accept=".dxf">
   </div>
+
+  <h3>Opción 3: Importar GeoJSON o Shapefile</h3>
+  <?php
+    $geo_id = 'archivoGeo';
+    $geo_funcion = 'importarServidumbres';
+    $geo_titulo = 'Importar líneas y polígonos';
+    $geo_ayuda = 'Puede contener varias líneas y polígonos. Reemplaza lo que ya esté cargado, igual que el DXF. Si las líneas tienen un campo <code>ancho</code>, se usa como ancho de la servidumbre.';
+    include 'importar_geo_control.php';
+  ?>
+
 
   <div id="map" style="height: 400px;" class="mb-3"></div>
 
@@ -1177,7 +1190,10 @@ function agregarFormularioEntidad(tipo, id, ancho = null, area = null, departame
   }
 
   div.innerHTML = contenidoBase;
-  containerTipos.appendChild(div);
+  // El servidor empareja los atributos por orden: primero todas las líneas, después los polígonos
+  div.dataset.tipo = tipo;
+  const primerPoligono = tipo === 'Línea' ? containerTipos.querySelector('[data-tipo="Polígono"]') : null;
+  containerTipos.insertBefore(div, primerPoligono);
 }   
 
 function polygonAreaMeters2(coords) {
@@ -1307,6 +1323,72 @@ document.getElementById("fileInput").addEventListener("change", function(e) {
   };
   reader.readAsText(file);
 });
+
+// Importar servidumbres desde GeoJSON / Shapefile (ver importar_geo.js)
+function importarServidumbres(boton) {
+  ImportarGeo.ejecutar(boton, async () => {
+    const r = await ImportarGeo.leer(document.getElementById('archivoGeo').files, {
+      sistema: document.getElementById('sistema-coordenadas').value,
+      metodo: document.getElementById('metodoTransformacionServ').value
+    });
+    if (r.puntos.length) r.avisos.push(`${r.puntos.length} punto(s) ignorado(s): una servidumbre se carga como línea o polígono.`);
+    if (r.lineas.length + r.poligonos.length === 0) {
+      throw new Error('No se encontraron líneas ni polígonos válidos en el archivo.' + ImportarGeo.textoAvisos(r.avisos));
+    }
+    const cargadas = lineasGeoJSON.length + poligonosGeoJSON.length;
+    const enCurso = lineaActual.puntos.length + poligonoActual.puntos.length;
+    if (cargadas + enCurso > 0 && !confirm('Ya hay geometrías cargadas. ¿Reemplazarlas por las del archivo?')) return;
+
+    capaDXF.clearLayers();
+    lineasGeoJSON = [];
+    poligonosGeoJSON = [];
+    contadorEntidades = 1;
+    lineaActual = { puntos: [], ancho: 0, departamento: '', tipo_servidumbre: '', objeto_servidumbre: '' };
+    poligonoActual = { puntos: [], departamento: '', tipo_servidumbre: '', objeto_servidumbre: '' };
+    actualizarTablaPuntosLinea();
+    actualizarTablaPuntosPoligono();
+    document.getElementById('tiposPorEntidad').innerHTML = '';
+    const departamento = document.getElementById('departamento_general').value;
+
+    const dibujar = (layer, tipo) => {
+      layer.bindPopup(`Entidad #${contadorEntidades}`).addTo(capaDXF);
+      const [lng, lat] = getCentroide(layer.toGeoJSON().geometry);
+      L.marker([lat, lng], {
+        icon: L.divIcon({ className: 'entidad-label', html: `Entidad #${contadorEntidades} (${tipo})`, iconAnchor: [0, 6] }),
+        zIndexOffset: 1000
+      }).addTo(capaDXF);
+    };
+    const aMapa = v => v.map(c => { const [lng, lat] = proj4('EPSG:5344', 'WGS84', c); return [lat, lng]; });
+
+    // Primero las líneas y después los polígonos: el servidor empareja los atributos por ese orden.
+    r.lineas.forEach(l => {
+      const claveAncho = Object.keys(l.props).find(k => /^ancho/i.test(k));
+      const ancho = claveAncho ? parseFloat(String(l.props[claveAncho]).replace(',', '.')) || 0 : 0;
+      lineasGeoJSON.push({
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: l.vertices },
+        properties: { id: contadorEntidades, origen: 'archivo' }
+      });
+      dibujar(L.polyline(aMapa(l.vertices), { color: 'red' }), 'Línea');
+      agregarFormularioEntidad('Línea', contadorEntidades, ancho, null, departamento);
+      contadorEntidades++;
+    });
+    r.poligonos.forEach(p => {
+      poligonosGeoJSON.push({
+        type: "Feature",
+        geometry: { type: "Polygon", coordinates: [[...p.vertices, p.vertices[0]]] },
+        properties: { id: contadorEntidades, origen: 'archivo' }
+      });
+      dibujar(L.polygon(aMapa(p.vertices), { color: 'green', fillOpacity: 0.2 }), 'Polígono');
+      agregarFormularioEntidad('Polígono', contadorEntidades, null, p.ha * 10000, departamento);
+      contadorEntidades++;
+    });
+
+    map.fitBounds(capaDXF.getBounds());
+    actualizarResumen();
+    alert(`✅ Se importaron ${r.lineas.length} línea(s) y ${r.poligonos.length} polígono(s) (POSGAR 2007).\n\nComplete los datos de cada entidad debajo del mapa.` + ImportarGeo.textoAvisos(r.avisos));
+  });
+}
 
 // Función para obtener centroide de geometría GeoJSON
 function getCentroide(geometry) {

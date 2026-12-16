@@ -24,6 +24,8 @@ if (!isset($_SESSION['usuario'])) {
   
   <!-- Funciones de transformación POSGAR -->
   <script src="posgar_transform.js?v=5.0"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="importar_geo.js?v=1.0"></script>
 
   <link href="style.css" rel="stylesheet" type="text/css" /> 
   <style>
@@ -412,7 +414,7 @@ if (!isset($_SESSION['usuario'])) {
       <h6 class="text-primary"><i class="bi bi-file-earmark-arrow-up"></i> Opción A: Importar desde archivo (CSV, JSON/GeoJSON o Shapefile)</h6>
       <div class="col-md-8 mb-3">
         <div class="input-group">
-          <input type="file" id="csvFile" accept=".csv,.json,.geojson,.zip,.shp,.dbf,.prj" multiple class="form-control">
+          <input type="file" id="csvFile" accept=".csv,.json,.geojson,.zip,.shp,.shx,.dbf,.prj,.cpg" multiple class="form-control">
           <button type="button" class="btn btn-primary" onclick="importarDesdeCSV()">
             <i class="bi bi-upload"></i> Importar Pertenencias
           </button>
@@ -421,7 +423,7 @@ if (!isset($_SESSION['usuario'])) {
           Formato: <code>id_solicitud;id_pertenencia;id_vertice;este;norte</code><br>
           Ejemplo: <code>1;P1;1;2457558,74;6557062,97</code><br>
           JSON/GeoJSON: polígonos, multipolígonos o puntos (vértices agrupados por pertenencia). Shapefile: <code>.zip</code> con .shp/.dbf/.prj, o seleccione juntos los archivos .shp, .shx, .dbf y .prj (recomendado).<br>
-          Coordenadas en el sistema seleccionado arriba, o geográficas (lat/lon WGS84) que se convierten automáticamente.
+          CSV: coordenadas en el sistema seleccionado arriba. GeoJSON y Shapefile: se convierten a POSGAR 2007 desde el sistema que indica el archivo; si no indica ninguno, desde el seleccionado arriba (o WGS84 si son lat/lon).
         </small>
       </div>
 
@@ -1343,7 +1345,7 @@ function importarDesdeCSV(){
   const ext = f => f.name.split('.').pop().toLowerCase();
   const buscar = e => files.find(f => ext(f) === e);
 
-  if (buscar('zip') || buscar('shp')) { importarPertenenciasShapefile(files, buscar); return; }
+  if (buscar('zip') || buscar('shp')) { importarPertenenciasShapefile(files); return; }
   if (buscar('json') || buscar('geojson')) { importarPertenenciasJSON(buscar('json') || buscar('geojson')); return; }
   if (buscar('csv')) { importarPertenenciasCSV(buscar('csv')); return; }
   alert("Formato no soportado. Use .csv, .json, .geojson, .zip (shapefile) o .shp/.dbf/.prj");
@@ -1358,33 +1360,17 @@ function aplicarPertenenciasImportadas(lista){
   actualizarPanelVerificacion();
 }
 
-// Proyección destino según el sistema elegido en el formulario
-function proyeccionDestinoImport(){
-  const sel = document.getElementById('sistema-coordenadas');
-  return (sel && sel.value === 'posgar94') ? 'EPSG:22182' : 'EPSG:5344';
-}
-
 /**
- * Convierte un par [a,b] de GeoJSON a {x: NORTE, y: ESTE}.
- * - Si parece geográfico (lon/lat), proyecta al sistema seleccionado.
- * - Si es proyectado, acepta [ESTE, NORTE] o [NORTE, ESTE] (detecta por rango).
+ * Convierte un par de coordenadas de un archivo a {x: NORTE, y: ESTE} en POSGAR 2007.
+ * `sistema` es el que declara el archivo; si no declara, se usa el elegido en el formulario.
  * Devuelve null si queda fuera de rango POSGAR Faja 2 San Juan.
  */
-function coordAVertice(c){
-  let a = Number(c[0]), b = Number(c[1]);
-  if (isNaN(a) || isNaN(b)) return null;
-  let este, norte;
-  if (Math.abs(a) <= 180 && Math.abs(b) <= 90) {
-    [este, norte] = proj4('WGS84', proyeccionDestinoImport(), [a, b]);
-  } else if (a >= 2000000 && a < 3000000 && b >= 6000000 && b < 7000000) {
-    este = a; norte = b;
-  } else if (b >= 2000000 && b < 3000000 && a >= 6000000 && a < 7000000) {
-    este = b; norte = a;
-  } else {
-    return null;
-  }
-  if (este < 2000000 || este >= 3000000 || norte < 6000000 || norte >= 7000000) return null;
-  return { x: Math.round(norte * 100) / 100, y: Math.round(este * 100) / 100 };
+function coordAVertice(c, sistema){
+  const p = ImportarGeo.aPosgar2007(c, sistema, {
+    sistema: document.getElementById('sistema-coordenadas').value,
+    metodo: document.getElementById('metodoTransformacionMensura').value
+  });
+  return p && { x: p[1], y: p[0] };
 }
 
 // Convierte un FeatureCollection/Feature/Geometry GeoJSON en lista de pertenencias
@@ -1393,9 +1379,11 @@ function geojsonAPertenencias(gj){
   const colecciones = Array.isArray(gj) ? gj : [gj];
   colecciones.forEach(g => {
     if (!g) return;
-    if (g.type === 'FeatureCollection') features.push(...(g.features || []));
-    else if (g.type === 'Feature') features.push(g);
-    else if (g.type) features.push({ type: 'Feature', properties: {}, geometry: g });
+    const sistema = ImportarGeo.sistemaDeGeoJSON(g);
+    const propias = g.type === 'FeatureCollection' ? (g.features || [])
+      : g.type === 'Feature' ? [g]
+      : g.type ? [{ type: 'Feature', properties: {}, geometry: g }] : [];
+    features.push(...propias.map(f => ({ ...f, sistema: f.sistema || sistema })));
   });
 
   const lista = [];
@@ -1407,7 +1395,7 @@ function geojsonAPertenencias(gj){
     if (!geom) return;
     if (geom.type === 'Point' || geom.type === 'MultiPoint') {
       const coords = geom.type === 'Point' ? [geom.coordinates] : geom.coordinates;
-      coords.forEach(c => puntos.push({ c, props: f.properties || {}, orden: puntos.length }));
+      coords.forEach(c => puntos.push({ c, sistema: f.sistema, props: f.properties || {}, orden: puntos.length }));
       return;
     }
     const props = f.properties || {};
@@ -1435,7 +1423,7 @@ function geojsonAPertenencias(gj){
       const vertices = [];
       let fuera = 0;
       anillo.forEach(c => {
-        const v = coordAVertice(c);
+        const v = coordAVertice(c, f.sistema);
         if (!v) { fuera++; return; }
         vertices.push(v);
       });
@@ -1514,7 +1502,7 @@ function puntosAPertenencias(puntos, usados){
 
     const vertices = [];
     let fuera = 0;
-    pts.forEach(pt => { const v = coordAVertice(pt.c); if (v) vertices.push(v); else fuera++; });
+    pts.forEach(pt => { const v = coordAVertice(pt.c, pt.sistema); if (v) vertices.push(v); else fuera++; });
     if (vertices.length > 1) {
       const p0 = vertices[0], pn = vertices[vertices.length - 1];
       if (p0.x === pn.x && p0.y === pn.y) vertices.pop();
@@ -1528,11 +1516,24 @@ function puntosAPertenencias(puntos, usados){
   return { lista, errores };
 }
 
-function finalizarImportGeo(gj, origen){
-  const { lista, errores } = geojsonAPertenencias(gj);
+function finalizarImportGeo(gj, origen, avisos = []){
+  let resultado;
+  try { resultado = geojsonAPertenencias(gj); }
+  catch (err) { alert(`No se pudo importar: el archivo ${err.message}`); return; }
+  const { lista } = resultado;
+  const errores = [...avisos, ...resultado.errores];
   if (errores.length > 0) alert(`⚠️ ADVERTENCIAS EN ${origen}:\n\n` + errores.join("\n"));
   if (lista.length === 0) { alert(`No se encontraron polígonos válidos en ${origen}`); return; }
   console.log(`✅ ${origen}: ${lista.length} pertenencia(s) importada(s)`);
+
+  // Lo importado ya está en POSGAR 2007. Si el selector quedara en POSGAR 94,
+  // el servidor volvería a transformar las coordenadas al guardar.
+  const selector = document.getElementById('sistema-coordenadas');
+  if (selector.value === 'posgar94') {
+    selector.value = 'posgar2007';
+    selector.dispatchEvent(new Event('change'));
+    alert('Las pertenencias se convirtieron a POSGAR 2007. El sistema de coordenadas del formulario se cambió a POSGAR 2007.');
+  }
   aplicarPertenenciasImportadas(lista);
 }
 
@@ -1559,106 +1560,11 @@ function importarPertenenciasJSON(file){
   reader.readAsText(file, "UTF-8");
 }
 
-/**
- * Reescribe un .shp con sus registros contiguos.
- * QGIS/GDAL a veces dejan bytes sobrantes entre registros al editar en el lugar;
- * GDAL los saltea usando el .shx, pero shpjs lee el .shp de corrido y falla.
- * - Con .shx: toma la posición exacta de cada registro desde el índice.
- * - Sin .shx: recorre el .shp y, si un encabezado no es válido, busca el siguiente.
- * Devuelve { buffer, reparado } (reparado=true si hubo que mover algo).
- */
-function repararShp(shpBuf, shxBuf){
-  const v = new DataView(shpBuf);
-  const largo = shpBuf.byteLength;
-  if (largo < 100) return { buffer: shpBuf, reparado: false };
-  const tipo = v.getInt32(32, true);
-  const registros = [];   // [offset, largoContenido]
-
-  const registroValido = (off, nro) => {
-    if (off + 12 > largo) return false;
-    const n = v.getInt32(off, false), cl = v.getInt32(off + 4, false) * 2;
-    const t = v.getInt32(off + 8, true);
-    return (nro === null || n === nro) && cl >= 4 && off + 8 + cl <= largo && (t === tipo || t === 0);
-  };
-
-  if (shxBuf && shxBuf.byteLength >= 100) {
-    const x = new DataView(shxBuf);
-    for (let p = 100; p + 8 <= shxBuf.byteLength; p += 8) {
-      const off = x.getInt32(p, false) * 2;
-      if (registroValido(off, null)) registros.push([off, v.getInt32(off + 4, false) * 2]);
-    }
-  } else {
-    let off = 100, nro = 1;
-    while (off + 8 <= largo) {
-      if (!registroValido(off, nro)) {
-        let k = off + 1;
-        while (k + 12 <= largo && !registroValido(k, nro)) k++;
-        if (k + 12 > largo) break;
-        off = k;
-      }
-      const cl = v.getInt32(off + 4, false) * 2;
-      registros.push([off, cl]);
-      off += 8 + cl; nro++;
-    }
-  }
-
-  // ¿Ya estaba contiguo? Entonces no se toca.
-  let esperado = 100, contiguo = true;
-  for (const [off, cl] of registros) { if (off !== esperado) { contiguo = false; break; } esperado += 8 + cl; }
-  if (contiguo && esperado === largo) return { buffer: shpBuf, reparado: false };
-
-  const total = 100 + registros.reduce((s, [, cl]) => s + 8 + cl, 0);
-  const out = new Uint8Array(total);
-  out.set(new Uint8Array(shpBuf, 0, 100), 0);
-  let pos = 100, nro = 1;
-  for (const [off, cl] of registros) {
-    out.set(new Uint8Array(shpBuf, off, 8 + cl), pos);
-    new DataView(out.buffer).setInt32(pos, nro++, false);   // renumerar
-    pos += 8 + cl;
-  }
-  new DataView(out.buffer).setInt32(24, total / 2, false);   // largo del archivo en palabras de 16 bits
-  return { buffer: out.buffer, reparado: true };
-}
-
-// Shapefile: .zip completo, o .shp (+ .dbf + .prj) seleccionados juntos
-async function importarPertenenciasShapefile(files, buscar){
-  if (typeof shp === 'undefined') { alert("No se pudo cargar la librería de Shapefile (shpjs). Verifique la conexión."); return; }
+// Shapefile: .zip completo, o .shp (+ .shx + .dbf + .prj) seleccionados juntos (ver importar_geo.js)
+async function importarPertenenciasShapefile(files){
   try {
-    let gj;
-    const zip = buscar('zip');
-    if (zip) {
-      try {
-        gj = await shp(await zip.arrayBuffer());
-      } catch (err) {
-        throw new Error(`no se pudo leer ${zip.name}: ${err.message}. ` +
-                        `Pruebe seleccionando juntos los archivos sueltos (.shp, .shx, .dbf y .prj): ` +
-                        `así el sistema puede reparar shapefiles editados en QGIS.`);
-      }
-    } else {
-      const shpFile = buscar('shp'), dbfFile = buscar('dbf'), prjFile = buscar('prj'), shxFile = buscar('shx');
-      const prj = prjFile ? await prjFile.text() : undefined;
-      let geoms;
-      try {
-        const rep = repararShp(await shpFile.arrayBuffer(), shxFile ? await shxFile.arrayBuffer() : null);
-        if (rep.reparado) console.warn(`🔧 ${shpFile.name}: tenía bytes sobrantes entre registros; se reordenó antes de leerlo.`);
-        geoms = shp.parseShp(rep.buffer, prj);
-      } catch (err) {
-        throw new Error(`no se pudo leer ${shpFile.name} (${shpFile.size} bytes): ${err.message}. ` +
-                        `Verifique que el .shp no esté dañado o incompleto, o expórtelo de nuevo desde QGIS.`);
-      }
-      let props = geoms.map(() => ({}));
-      if (dbfFile) {
-        try {
-          props = shp.parseDbf(await dbfFile.arrayBuffer());
-        } catch (err) {
-          console.warn('DBF ilegible:', err);
-          alert(`⚠️ No se pudo leer ${dbfFile.name}: ${err.message}\n\nSe importan las geometrías sin atributos (pertenencias P1, P2…).`);
-        }
-      }
-      if (props.length !== geoms.length) props = geoms.map((_, i) => props[i] || {});
-      gj = shp.combine([geoms, props]);
-    }
-    finalizarImportGeo(gj, 'SHAPEFILE');
+    const { features, avisos } = await ImportarGeo.leerFeatures(files);
+    finalizarImportGeo({ type: 'FeatureCollection', features }, 'SHAPEFILE', avisos);
   } catch (err) {
     console.error(err);
     alert("Error leyendo el Shapefile: " + err.message);

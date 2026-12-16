@@ -15,6 +15,10 @@
   <script src="https://unpkg.com/proj4leaflet"></script>
   <script src="https://unpkg.com/leaflet-providers"></script>
   <script src="https://unpkg.com/@turf/turf@6/turf.min.js"></script>
+  <script src="posgar_transform.js?v=5.0"></script>
+  <script src="https://unpkg.com/shpjs@4.0.4/dist/shp.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="importar_geo.js?v=1.0"></script>
 
   <link href="style.css?v=<?=time()?>" rel="stylesheet" type="text/css" /> 
   
@@ -30,6 +34,14 @@
     <hr class="my-4" />
     <fieldset>
     <legend class="h5">Ingresar Coordenadas Gauss Krüger Faja 2 POSGAR 2007 (EPSG:5344)</legend>
+  <?php
+    $geo_id = 'archivoGeo';
+    $geo_funcion = 'importarPoligonoLimite';
+    $geo_titulo = 'Importar polígono desde GeoJSON o Shapefile';
+    $geo_ayuda = 'Debe contener el polígono del área, o sus vértices como puntos. Si hay varios polígonos, se pregunta cuál usar.';
+    include 'importar_geo_control.php';
+  ?>
+
     <div class="row g-3 align-items-end">
     <div class="col-md-4">
       <label class="form-label fw-bold">X (NORTE)</label>
@@ -157,8 +169,8 @@ function actualizarControlCapas() {
         let area = 0;
         for (let i = 0; i < coords.length; i++) {
             const j = (i + 1) % coords.length;
-            area += coords[i].x * coords[j].y;
-            area -= coords[j].x * coords[i].y;
+            area += coords[i].y * coords[j].x;
+            area -= coords[j].y * coords[i].x;
         }
         return area / 2;
     }
@@ -173,7 +185,7 @@ function actualizarControlCapas() {
         let indiceNoroeste = 0;
         
         coords.forEach((punto, i) => {
-            const { x: este, y: norte } = punto;
+            const { x: norte, y: este } = punto;
             if (norte > maxNorte || (norte === maxNorte && este < minEste)) {
                 maxNorte = norte;
                 minEste = este;
@@ -199,16 +211,14 @@ function actualizarControlCapas() {
             return;
         }
         
-        const coordsReordenadas = reordenarDesdePuntoNoroeste(puntos);
-        
         let mensaje = '📊 ANÁLISIS DE SECUENCIA DE PUNTOS:\n\n';
         mensaje += `Puntos ingresados: ${puntos.length}\n`;
         
         const indiceNoroeste = encontrarPuntoNoroeste(puntos);
         const puntoNoroeste = puntos[indiceNoroeste];
-        mensaje += `Punto noroeste: ESTE ${puntoNoroeste.x}, NORTE ${puntoNoroeste.y}\n\n`;
+        mensaje += `Punto noroeste: ESTE ${puntoNoroeste.y}, NORTE ${puntoNoroeste.x}\n\n`;
         
-        if (esSecuenciaHoraria(coordsReordenadas)) {
+        if (indiceNoroeste === 0 && esSecuenciaHoraria(puntos)) {
             mensaje += '✅ Secuencia correcta: comienza en punto noroeste y sigue sentido horario';
         } else {
             mensaje += '⚠️ Secuencia incorrecta: debe seguir sentido horario desde el punto noroeste';
@@ -223,18 +233,17 @@ function actualizarControlCapas() {
             return;
         }
         
-        const coordsReordenadas = reordenarDesdePuntoNoroeste(puntos);
+        const horaria = esSecuenciaHoraria(puntos);
         
-        if (!esSecuenciaHoraria(coordsReordenadas)) {
-            const coordsCorregidas = invertirSecuencia(coordsReordenadas);
-            puntos = coordsCorregidas;
+        if (!horaria || encontrarPuntoNoroeste(puntos) !== 0) {
+            puntos = reordenarDesdePuntoNoroeste(horaria ? puntos : invertirSecuencia(puntos));
             
             // Actualizar lista visual
             const lista = document.getElementById("listaPuntos");
             lista.innerHTML = '';
             puntos.forEach((punto, i) => {
                 const li = document.createElement("li");
-                li.textContent = `ESTE: ${punto.x}, NORTE: ${punto.y}`;
+                li.textContent = `ESTE: ${punto.y}, NORTE: ${punto.x}`;
                 lista.appendChild(li);
             });
             
@@ -296,6 +305,29 @@ proj4.defs("POSGAR07-GEO", "+proj=longlat +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +n
       dibujarPoligono();
       document.getElementById("x").value = '0.00';
       document.getElementById("y").value = '0.00';
+    }
+
+    // Importar el polígono desde GeoJSON / Shapefile (ver importar_geo.js)
+    function importarPoligonoLimite(boton) {
+      ImportarGeo.importarPoligono(boton, {
+        input: 'archivoGeo',
+        opciones: { sistema: 'posgar2007' },
+        actuales: puntos.length,
+        validar: false,
+        aplicar: nuevos => {
+          puntos = nuevos;
+          const lista = document.getElementById("listaPuntos");
+          lista.innerHTML = '';
+          puntos.forEach(p => {
+            const li = document.createElement("li");
+            li.textContent = `ESTE: ${p.y}, NORTE: ${p.x}`;
+            lista.appendChild(li);
+          });
+          dibujarPoligono();
+          document.getElementById("x").value = '0.00';
+          document.getElementById("y").value = '0.00';
+        }
+      });
     }
 
 function dibujarPoligono() {

@@ -23,6 +23,9 @@ if (!isset($_SESSION['usuario'])) {
   
   <!-- Funciones de transformación POSGAR -->
   <script src="posgar_transform.js?v=5.0"></script>
+  <script src="https://unpkg.com/shpjs@4.0.4/dist/shp.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="importar_geo.js?v=1.0"></script>
 
   <link href="style.css" rel="stylesheet" type="text/css" /> 
        
@@ -301,6 +304,14 @@ if (!isset($_SESSION['usuario'])) {
     </ul>
   </div>
   
+  <?php
+    $geo_id = 'archivoGeo';
+    $geo_funcion = 'importarAreaCantera';
+    $geo_titulo = 'Importar área desde GeoJSON o Shapefile';
+    $geo_ayuda = 'Debe contener el polígono del área, o sus vértices como puntos. Si hay varios polígonos, se pregunta cuál usar.';
+    include 'importar_geo_control.php';
+  ?>
+
   <div class="row g-3 align-items-end">
     <div class="col-md-4">
       <label class="form-label fw-bold">X (NORTE)</label>
@@ -495,6 +506,27 @@ if (!isset($_SESSION['usuario'])) {
       document.getElementById("y").value = '0.00';
     }
 
+    // Importar el área desde GeoJSON / Shapefile (ver importar_geo.js)
+    function importarAreaCantera(boton) {
+      ImportarGeo.importarPoligono(boton, {
+        input: 'archivoGeo',
+        opciones: {
+          sistema: document.getElementById('sistema-coordenadas').value,
+          metodo: document.getElementById('metodoTransformacionCanteras').value
+        },
+        actuales: puntos.length,
+        validar: false,
+        aplicar: nuevos => {
+          puntos = nuevos;
+          actualizarListaPuntos();
+          dibujarPoligono();
+          // Igual que al agregar un punto a mano: los campos son "required" y vacíos impiden enviar
+          document.getElementById("x").value = '0.00';
+          document.getElementById("y").value = '0.00';
+        }
+      });
+    }
+
     function dibujarPoligono() {
       if (poligonoLayer) map.removeLayer(poligonoLayer);
       if (puntos.length < 3) return;
@@ -562,8 +594,8 @@ if (!isset($_SESSION['usuario'])) {
         // 1. Encontrar el punto más al noroeste
         let puntoNoroeste = 0;
         for (let i = 1; i < puntos.length; i++) {
-            if (puntos[i].y > puntos[puntoNoroeste].y || 
-                (puntos[i].y === puntos[puntoNoroeste].y && puntos[i].x < puntos[puntoNoroeste].x)) {
+            if (puntos[i].x > puntos[puntoNoroeste].x || 
+                (puntos[i].x === puntos[puntoNoroeste].x && puntos[i].y < puntos[puntoNoroeste].y)) {
                 puntoNoroeste = i;
             }
         }
@@ -571,7 +603,7 @@ if (!isset($_SESSION['usuario'])) {
         // 2. Verificar si el primer punto es el noroeste
         if (puntoNoroeste !== 0) {
           if (confirm(`⚠️ ADVERTENCIA: El primer punto no es el más al NOROESTE.\n\nEl punto más al noroeste está en la posición ${puntoNoroeste + 1}:\n` +
-                 `ESTE: ${puntos[puntoNoroeste].x}, NORTE: ${puntos[puntoNoroeste].y}\n\n` +
+                 `ESTE: ${puntos[puntoNoroeste].y}, NORTE: ${puntos[puntoNoroeste].x}\n\n` +
                  `¿Desea reordenar automáticamente los puntos comenzando desde el noroeste y continuar con el envío?`)) {
             reordenarDesdePuntoNoroeste(puntoNoroeste);
           }
@@ -596,7 +628,8 @@ if (!isset($_SESSION['usuario'])) {
         const n = vertices.length;
         for (let i = 0; i < n; i++) {
             const j = (i + 1) % n;
-            area += vertices[i].x * vertices[j].y - vertices[j].x * vertices[i].y;
+            // Los puntos guardan x = NORTE, y = ESTE; el área se calcula en ejes ESTE/NORTE
+            area += vertices[i].y * vertices[j].x - vertices[j].y * vertices[i].x;
         }
         return area / 2;
     }
@@ -672,14 +705,14 @@ if (!isset($_SESSION['usuario'])) {
         
         let puntoNoroeste = 0;
         for (let i = 1; i < puntos.length; i++) {
-            if (puntos[i].y > puntos[puntoNoroeste].y || 
-                (puntos[i].y === puntos[puntoNoroeste].y && puntos[i].x < puntos[puntoNoroeste].x)) {
+            if (puntos[i].x > puntos[puntoNoroeste].x || 
+                (puntos[i].x === puntos[puntoNoroeste].x && puntos[i].y < puntos[puntoNoroeste].y)) {
                 puntoNoroeste = i;
             }
         }
         
         mensaje += `📍 Punto más al NOROESTE: V${puntoNoroeste + 1}\n`;
-        mensaje += `   ESTE: ${puntos[puntoNoroeste].x}, NORTE: ${puntos[puntoNoroeste].y}\n\n`;
+        mensaje += `   ESTE: ${puntos[puntoNoroeste].y}, NORTE: ${puntos[puntoNoroeste].x}\n\n`;
         
         if (puntoNoroeste === 0) {
             mensaje += "✅ Correcto: El primer punto es el noroeste\n";
@@ -689,7 +722,11 @@ if (!isset($_SESSION['usuario'])) {
         
         mensaje += `🔄 Orientación: ${area > 0 ? "❌ ANTIHORARIO (incorrecto)" : "✅ HORARIO (correcto)"}\n\n`;
         
-        if (puntoNoroeste !== 0 || area > 0) {
+        // Con 4 puntos mal ordenados los lados se cruzan (forma de moño)
+        const cruzado = ImportarGeo.descruzarCuatro(puntos) !== null;
+        if (cruzado) mensaje += "❌ Error: los lados del polígono se cruzan\n\n";
+        
+        if (puntoNoroeste !== 0 || area > 0 || cruzado) {
             mensaje += "🔧 Use el botón 'Corregir Orden' para solucionarlo automáticamente.";
         } else {
             mensaje += "🎉 ¡Secuencia correcta! Los puntos siguen la normativa catastral.";
@@ -707,11 +744,18 @@ if (!isset($_SESSION['usuario'])) {
         
         let cambiosRealizados = [];
         
+        // Si 4 puntos se cargaron cruzados (forma de moño), armar primero el cuadrilátero
+        const descruzados = ImportarGeo.descruzarCuatro(puntos);
+        if (descruzados) {
+            puntos = descruzados;
+            cambiosRealizados.push("✅ Descruzados los lados del polígono");
+        }
+        
         // 1. Encontrar y reordenar desde punto noroeste
         let puntoNoroeste = 0;
         for (let i = 1; i < puntos.length; i++) {
-            if (puntos[i].y > puntos[puntoNoroeste].y || 
-                (puntos[i].y === puntos[puntoNoroeste].y && puntos[i].x < puntos[puntoNoroeste].x)) {
+            if (puntos[i].x > puntos[puntoNoroeste].x || 
+                (puntos[i].x === puntos[puntoNoroeste].x && puntos[i].y < puntos[puntoNoroeste].y)) {
                 puntoNoroeste = i;
             }
         }

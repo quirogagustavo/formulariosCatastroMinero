@@ -36,6 +36,9 @@ if (!isset($_SESSION['usuario'])) {
   
   <!-- Funciones de transformación POSGAR -->
   <script src="posgar_transform.js?v=5.0"></script>
+  <script src="https://unpkg.com/shpjs@4.0.4/dist/shp.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="importar_geo.js?v=1.0"></script>
 
   <link href="style.css" rel="stylesheet" type="text/css" />
   
@@ -185,6 +188,14 @@ if (!isset($_SESSION['usuario'])) {
     <i class="bi bi-info-circle"></i> Las coordenadas serán transformadas automáticamente a POSGAR 2007 antes de guardar
   </div>
   
+  <?php
+    $geo_id = 'archivoGeo';
+    $geo_funcion = 'importarAreaExploracion';
+    $geo_titulo = 'Importar área desde GeoJSON o Shapefile';
+    $geo_ayuda = 'Debe contener el polígono del área, o sus vértices como puntos. Si hay varios polígonos, se pregunta cuál usar.';
+    include 'importar_geo_control.php';
+  ?>
+
   <div class="row g-3 align-items-end">
     <div class="col-md-4">
       <label class="form-label fw-bold">X (NORTE)</label>
@@ -417,6 +428,26 @@ if (!isset($_SESSION['usuario'])) {
       });
     }
 
+    // Importar el área desde GeoJSON / Shapefile (ver importar_geo.js)
+    function importarAreaExploracion(boton) {
+      ImportarGeo.importarPoligono(boton, {
+        input: 'archivoGeo',
+        opciones: {
+          sistema: document.getElementById('sistema-coordenadas').value,
+          metodo: document.getElementById('metodoTransformacionPermiso').value
+        },
+        actuales: puntos.length,
+        validar: true,
+        aplicar: nuevos => {
+          puntos = nuevos;
+          actualizarListaPuntos();
+          dibujarPoligono();
+          actualizarSuperficieCalculada();
+          verificarCondicion1();
+        }
+      });
+    }
+
     function validarPuntoDentroLimite(x, y, callback) {
       // Mostrar indicador de carga
       const btnAgregar = document.querySelector('button[onclick="agregarPunto()"]');
@@ -603,7 +634,7 @@ if (!isset($_SESSION['usuario'])) {
       if (indice >= 0 && indice < puntos.length) {
         const punto = puntos[indice];
         // Convertir coordenadas de POSGAR 2007 a WGS84 para el mapa
-        const [lon, lat] = proj4(fromProjection, toProjection, [punto.x, punto.y]);
+        const [lon, lat] = proj4(fromProjection, toProjection, [punto.y, punto.x]);
         // Hacer zoom al punto con nivel 17
         map.setView([lat, lon], 17);
       }
@@ -666,7 +697,8 @@ if (!isset($_SESSION['usuario'])) {
         const n = vertices.length;
         for (let i = 0; i < n; i++) {
             const j = (i + 1) % n;
-            area += vertices[i].x * vertices[j].y - vertices[j].x * vertices[i].y;
+            // Los puntos guardan x = NORTE, y = ESTE; el área se calcula en ejes ESTE/NORTE
+            area += vertices[i].y * vertices[j].x - vertices[j].y * vertices[i].x;
         }
         return area / 2;
     }
@@ -761,14 +793,14 @@ if (!isset($_SESSION['usuario'])) {
         
         let puntoNoroeste = 0;
         for (let i = 1; i < puntos.length; i++) {
-            if (puntos[i].y > puntos[puntoNoroeste].y || 
-                (puntos[i].y === puntos[puntoNoroeste].y && puntos[i].x < puntos[puntoNoroeste].x)) {
+            if (puntos[i].x > puntos[puntoNoroeste].x || 
+                (puntos[i].x === puntos[puntoNoroeste].x && puntos[i].y < puntos[puntoNoroeste].y)) {
                 puntoNoroeste = i;
             }
         }
         
         mensaje += `📍 Punto más al NOROESTE: V${puntoNoroeste + 1}\n`;
-        mensaje += `   ESTE: ${puntos[puntoNoroeste].x}, NORTE: ${puntos[puntoNoroeste].y}\n\n`;
+        mensaje += `   ESTE: ${puntos[puntoNoroeste].y}, NORTE: ${puntos[puntoNoroeste].x}\n\n`;
         
         if (puntoNoroeste === 0) {
             mensaje += "✅ Correcto: El primer punto es el noroeste\n";
@@ -778,7 +810,11 @@ if (!isset($_SESSION['usuario'])) {
         
         mensaje += `🔄 Orientación: ${area > 0 ? "❌ ANTIHORARIO (incorrecto)" : "✅ HORARIO (correcto)"}\n\n`;
         
-        if (puntoNoroeste !== 0 || area > 0) {
+        // Con 4 puntos mal ordenados los lados se cruzan (forma de moño)
+        const cruzado = ImportarGeo.descruzarCuatro(puntos) !== null;
+        if (cruzado) mensaje += "❌ Error: los lados del polígono se cruzan\n\n";
+        
+        if (puntoNoroeste !== 0 || area > 0 || cruzado) {
             mensaje += "🔧 Use el botón 'Corregir Orden' para solucionarlo automáticamente.";
         } else {
             mensaje += "🎉 ¡Secuencia correcta! Los puntos siguen la normativa catastral.";
@@ -796,38 +832,35 @@ if (!isset($_SESSION['usuario'])) {
         
         let cambiosRealizados = [];
         
-        // Caso especial: Si tenemos exactamente 4 puntos, aplicar el orden correcto V3→V1→V4→V2
-        if (puntos.length === 4) {
-            const puntosOriginales = [...puntos];
-            // Reordenar: V3 (índice 2) → V1 (índice 0) → V4 (índice 3) → V2 (índice 1)
-            puntos = [puntosOriginales[2], puntosOriginales[0], puntosOriginales[3], puntosOriginales[1]];
-            cambiosRealizados.push("✅ Aplicado orden específico para 4 puntos: V3→V1→V4→V2");
-        } else {
-            // Para otros casos, usar el algoritmo original
-            
-            // 1. Encontrar y reordenar desde punto noroeste
-            let puntoNoroeste = 0;
-            for (let i = 1; i < puntos.length; i++) {
-                if (puntos[i].y > puntos[puntoNoroeste].y || 
-                    (puntos[i].y === puntos[puntoNoroeste].y && puntos[i].x < puntos[puntoNoroeste].x)) {
-                    puntoNoroeste = i;
-                }
+        // Si 4 puntos se cargaron cruzados (forma de moño), armar primero el cuadrilátero
+        const descruzados = ImportarGeo.descruzarCuatro(puntos);
+        if (descruzados) {
+            puntos = descruzados;
+            cambiosRealizados.push("✅ Descruzados los lados del polígono");
+        }
+        
+        // 1. Encontrar y reordenar desde punto noroeste
+        let puntoNoroeste = 0;
+        for (let i = 1; i < puntos.length; i++) {
+            if (puntos[i].x > puntos[puntoNoroeste].x || 
+                (puntos[i].x === puntos[puntoNoroeste].x && puntos[i].y < puntos[puntoNoroeste].y)) {
+                puntoNoroeste = i;
             }
-            
-            if (puntoNoroeste !== 0) {
-                const nuevosDesdeNoroeste = puntos.slice(puntoNoroeste).concat(puntos.slice(0, puntoNoroeste));
-                puntos = nuevosDesdeNoroeste;
-                cambiosRealizados.push("✅ Reordenado desde punto noroeste");
-            }
-            
-            // 2. Verificar y corregir orientación horaria
-            const area = calcularAreaConSigno(puntos);
-            if (area > 0) {
-                const primero = puntos[0];
-                const resto = puntos.slice(1).reverse();
-                puntos = [primero, ...resto];
-                cambiosRealizados.push("✅ Invertido a sentido horario");
-            }
+        }
+        
+        if (puntoNoroeste !== 0) {
+            const nuevosDesdeNoroeste = puntos.slice(puntoNoroeste).concat(puntos.slice(0, puntoNoroeste));
+            puntos = nuevosDesdeNoroeste;
+            cambiosRealizados.push("✅ Reordenado desde punto noroeste");
+        }
+        
+        // 2. Verificar y corregir orientación horaria
+        const area = calcularAreaConSigno(puntos);
+        if (area > 0) {
+            const primero = puntos[0];
+            const resto = puntos.slice(1).reverse();
+            puntos = [primero, ...resto];
+            cambiosRealizados.push("✅ Invertido a sentido horario");
         }
         
         // 3. Actualizar interfaz

@@ -22,6 +22,9 @@ if (!isset($_SESSION['usuario'])) {
   
   <!-- Funciones de transformación POSGAR -->
   <script src="posgar_transform.js?v=5.0"></script>
+  <script src="https://unpkg.com/shpjs@4.0.4/dist/shp.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="importar_geo.js?v=1.0"></script>
 
   <link href="style.css" rel="stylesheet" type="text/css" /> 
 
@@ -295,6 +298,14 @@ if (!isset($_SESSION['usuario'])) {
   <div class="row g-3 align-items-end">
     
     <legend class="h5">INGRESO DE COORDENADAS LA LABOR LEGAL</legend>
+  <?php
+    $geo_id = 'archivoGeo';
+    $geo_funcion = 'importarPuntoLabor';
+    $geo_titulo = 'Importar punto desde GeoJSON o Shapefile';
+    $geo_ayuda = 'Debe contener el punto de la labor legal. Si hay varios, se pregunta cuál usar.';
+    include 'importar_geo_control.php';
+  ?>
+
     <div class="col-md-4">
       <label class="form-label">X (NORTE) <small class="text-danger">Debe comenzar con 6</small></label>
       <input type="number" name="muestra_x" id="muestra_x" class="form-control" required step="0.01" placeholder="Ejemplo: 2492370.69">
@@ -488,8 +499,12 @@ if (!isset($_SESSION['usuario'])) {
         }
       }
       
-      // Usar POSGAR 2007 para visualización
-      const [lon, lat] = proj4('EPSG:5344', 'WGS84', [muestra_x, muestra_y]);
+      ubicarLabor(muestra_x, muestra_y);
+    }
+
+    // Dibuja el punto de la labor en el mapa y muestra sus datos (coordenadas POSGAR 2007)
+    function ubicarLabor(este, norte) {
+      const [lon, lat] = proj4('EPSG:5344', 'WGS84', [este, norte]);
 
       // Si ya hay un marcador anterior, eliminarlo
       if (marcadorUnico) {
@@ -497,15 +512,32 @@ if (!isset($_SESSION['usuario'])) {
       }
 
       marcadorUnico = L.marker([lat, lon]).addTo(map)
-        .bindPopup(`ESTE: ${muestra_x.toFixed(2)}, NORTE: ${muestra_y.toFixed(2)}`)
+        .bindPopup(`ESTE: ${este.toFixed(2)}, NORTE: ${norte.toFixed(2)}`)
         .openPopup();
       
       map.setView([lat, lon], 13);
       
       // Mostrar información del punto en POSGAR 2007
       document.getElementById('infoPuntoAgregado').style.display = 'block';
-      document.getElementById('puntoEste').textContent = muestra_x.toFixed(2);
-      document.getElementById('puntoNorte').textContent = muestra_y.toFixed(2);
+      document.getElementById('puntoEste').textContent = este.toFixed(2);
+      document.getElementById('puntoNorte').textContent = norte.toFixed(2);
+    }
+
+    // Importar el punto de la labor desde GeoJSON / Shapefile (ver importar_geo.js)
+    function importarPuntoLabor(boton) {
+      ImportarGeo.ejecutar(boton, async () => {
+        const punto = await ImportarGeo.leerUnPunto('archivoGeo', {
+          sistema: document.getElementById('sistemaCoordenadasLabor').value === '22182' ? 'posgar94' : 'posgar2007',
+          metodo: document.getElementById('metodoTransformacion').value
+        });
+        if (!punto) return;
+        const [este, norte] = punto.coord;
+        // En este formulario muestra_x = ESTE y muestra_y = NORTE (así los guarda el servidor)
+        document.getElementById("muestra_x").value = este.toFixed(2);
+        document.getElementById("muestra_y").value = norte.toFixed(2);
+        ubicarLabor(este, norte);
+        alert(`✅ Punto importado (POSGAR 2007):\n\nESTE: ${este.toFixed(2)}\nNORTE: ${norte.toFixed(2)}` + ImportarGeo.textoAvisos(punto.avisos));
+      });
     }
 
 function eliminarUltimoPuntoUnico(event) {
